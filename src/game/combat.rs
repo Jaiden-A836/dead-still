@@ -1,0 +1,461 @@
+//! Attacks and damage: shooting, swinging, throwing, bullets in flight, and
+//! what happens to whoever gets hit.
+
+use crate::color::{BLOOD, BONE, EMBER, FROST, rgb};
+use crate::math::{Vec2, segment_distance};
+use crate::sound::Sfx;
+
+use super::actors::{Beam, Bullet, BulletKind, Kind, Mind, Pickup, Thrown};
+use super::weapon::{Held, Weapon};
+use super::{Game, Phase};
+
+/// How a kill happened, for scoring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    Shot,
+    Melee,
+    Thrown,
+}
+
+impl Game {
+    /// Attacks with whatever is in hand. Returns whether anything happened.
+    pub(super) fn attack(&mut self) -> bool {
+        if self.player.cooldown > 0.0 {
+            return true;
+        }
+        let held = self.player.held;
+        let spec = held.weapon.spec();
+        if !held.ready() {
+            if self.empty_nag <= 0.0 {
+                self.empty_nag = 1.2;
+                self.cue(Sfx::Empty);
+                self.fx
+                    .floater(self.player.pos, "empty · F to throw it", rgb(200, 190, 180));
+            }
+            return false;
+        }
+        self.player.cooldown = spec.cooldown * self.perks.cooldown_mult();
+        self.player.effort = 0.12;
+        let aim = self.player.aim;
+        let pos = self.player.pos;
+        if held.weapon.is_melee() {
+            self.swing(
+                spec.damage + self.perks.melee_damage(),
+                spec.reach + self.perks.melee_reach(),
+                spec.knockback,
+            );
+            return true;
+        }
+        self.player.held.ammo -= 1;
+        self.alert_noise(pos, spec.noise);
+        self.cue(spec.sfx);
+        self.fx
+            .light(pos + aim * 0.8, 4.5, rgb(255, 200, 120), 0.12);
+        self.fx.sparks(pos + aim * 0.7, aim, 3);
+        self.fx.kick(match held.weapon {
+            Weapon::Shotgun => 1.4,
+            Weapon::Lance => 1.8,
+            _ => 0.5,
+        });
+        self.player.push -= aim * spec.knockback * 0.6;
+        if held.weapon == Weapon::Lance {
+            self.fire_lance(pos, aim, spec.damage);
+            return true;
+        }
+        for _ in 0..spec.pellets {
+            let dir = aim.rotated(self.rng.signed() * spec.spread);
+            let speed = spec.speed * self.rng.range_f32(0.9, 1.05);
+            self.bullets.push(Bullet {
+                pos: pos + aim * 0.5,
+                vel: dir * speed,
+                damage: spec.damage,
+                kind: if spec.pellets > 1 {
+                    BulletKind::Pellet
+                } else {
+                    BulletKind::Slug
+                },
+                from_player: true,
+                pierce: self.perks.pierce(),
+                bounces: self.perks.bounces(),
+                life: 1.6,
+                hits: Vec::new(),
+                dead: false,
+            });
+        }
+        true
+    }
+
+    /// A melee arc that hurts enemies and turns enemy bullets around.
+    fn swing(&mut self, damage: i32, reach: f32, knockback: f32) {
+        let pos = self.player.pos;
+        let aim = self.player.aim;
+        self.player.swing = 0.15;
+        self.player.swing_dir = aim;
+        self.fx.swing(pos, aim, reach);
+        self.cue(Sfx::Swing);
+        let mut landed = false;
+        for i in 0..self.enemies.len() {
+            let e = &self.enemies[i];
+            let to = e.pos - pos;
+            if to.length() > reach + e.radius() || to.normalized().dot(aim) < 0.35 {
+                continue;
+            }
+            let stun = if self.player.held.is_fists() {
+                0.7
+            } else {
+                0.4
+            };
+            self.hurt_enemy(i, damage, to.normalized(), knockback, stun, How::Melee);
+            landed = true;
+        }
+        if landed {
+            self.fx.kick(0.8);
+        }
+        let mut parried = false;
+        for b in &mut self.bullets {
+            if b.from_player {
+                continue;
+            }
+            let to = b.pos - pos;
+            if to.length() < reach + 0.5 && to.normalized().dot(aim) > 0.2 {
+                b.from_player = true;
+                b.vel = aim * (b.vel.length() * 2.2).max(20.0);
+                b.damage += 1;
+                b.life = 1.5;
+                parried = true;
+            }
+        }
+        if parried {
+            self.cue(Sfx::Parry);
+            self.fx.floater(pos, "PARRY", BONE);
+            self.fx.flash = 0.3;
+        }
+    }
+
+    /// Fires a piercing beam to the first wall.
+    fn fire_lance(&mut self, from: Vec2, dir: Vec2, damage: i32) {
+        let mut end = from;
+        for _ in 0..160 {
+            let next = end + dir * 0.25;
+            if self.map.is_wall(next.tile().0, next.tile().1) {
+                break;
+            }
+            end = next;
+        }
+        self.beams.push(Beam {
+            from,
+            to: end,
+            life: 0.35,
+            max: 0.35,
+        });
+        let steps = (end.distance(from) / 3.0) as i32;
+        for s in 0..=steps {
+            self.fx
+                .light(from + dir * (s as f32 * 3.0), 3.0, FROST, 0.3);
+        }
+        self.fx.sparks(end, -dir, 8);
+        for i in 0..self.enemies.len() {
+            let e = &self.enemies[i];
+            if segment_distance(e.pos, from, end) < e.radius() + 0.35 {
+                self.hurt_enemy(i, damage, dir, 7.0, 0.5, How::Shot);
+            }
+        }
+    }
+
+    /// Throws the weapon in hand along the aim.
+    pub(super) fn throw_weapon(&mut self) -> bool {
+        let held = self.player.held;
+        if held.is_fists() {
+            return false;
+        }
+        self.player.held = Held::FISTS;
+        self.player.effort = 0.15;
+        self.thrown.push(Thrown {
+            pos: self.player.pos + self.player.aim * 0.4,
+            vel: self.player.aim * 26.0,
+            held,
+            from_player: true,
+            spin: 0.0,
+            spent: false,
+            dead: false,
+        });
+        self.cue(Sfx::Throw);
+        true
+    }
+
+    /// Wakes every enemy within `radius` that hears the noise.
+    pub(super) fn alert_noise(&mut self, at: Vec2, radius: f32) {
+        for e in &mut self.enemies {
+            if e.mind == Mind::Idle && e.pos.distance(at) < radius {
+                e.mind = Mind::Hunting;
+                e.alert = 0.6;
+            }
+        }
+    }
+
+    /// Moves every bullet in small steps so none skip through walls.
+    pub(super) fn update_bullets(&mut self, dt: f32) {
+        for bi in 0..self.bullets.len() {
+            let steps = ((self.bullets[bi].vel.length() * dt) / 0.3).ceil().max(1.0) as i32;
+            let sub = dt / steps as f32;
+            for _ in 0..steps {
+                if self.bullets[bi].dead {
+                    break;
+                }
+                self.step_bullet(bi, sub);
+            }
+            let b = &mut self.bullets[bi];
+            b.life -= dt;
+            if b.life <= 0.0 {
+                b.dead = true;
+            }
+        }
+    }
+
+    /// Moves one bullet one step and resolves what it hits.
+    fn step_bullet(&mut self, bi: usize, dt: f32) {
+        let b = &mut self.bullets[bi];
+        let next = b.pos + b.vel * dt;
+        let (tx, ty) = next.tile();
+        if self.map.is_wall(tx, ty) {
+            if b.from_player && b.bounces > 0 {
+                b.bounces -= 1;
+                let (ox, oy) = b.pos.tile();
+                if ox != tx {
+                    b.vel.x = -b.vel.x;
+                }
+                if oy != ty {
+                    b.vel.y = -b.vel.y;
+                }
+                let (pos, vel) = (b.pos, b.vel);
+                self.fx.sparks(pos, vel.normalized(), 3);
+            } else {
+                b.dead = true;
+                let (pos, vel, kind) = (b.pos, b.vel, b.kind);
+                if kind == BulletKind::Bile {
+                    self.fx.motes(pos, kind.color(false), 6);
+                } else {
+                    self.fx.sparks(pos, -vel.normalized(), 4);
+                }
+            }
+            return;
+        }
+        b.pos = next;
+        let (pos, vel, damage, from_player) = (b.pos, b.vel, b.damage, b.from_player);
+        if from_player {
+            for i in 0..self.enemies.len() {
+                let e = &self.enemies[i];
+                if e.dead || self.bullets[bi].hits.contains(&e.id) {
+                    continue;
+                }
+                if e.pos.distance(pos) < e.radius() + 0.15 {
+                    let id = e.id;
+                    self.hurt_enemy(i, damage, vel.normalized(), 3.0, 0.15, How::Shot);
+                    let b = &mut self.bullets[bi];
+                    b.hits.push(id);
+                    if b.pierce == 0 {
+                        b.dead = true;
+                        return;
+                    }
+                    b.pierce -= 1;
+                }
+            }
+        } else if self.player.alive && self.player.pos.distance(pos) < 0.45 {
+            self.bullets[bi].dead = true;
+            let cause = match self.bullets[bi].kind {
+                BulletKind::Bile => Kind::Wretch.spec().cause,
+                BulletKind::Bone => Kind::Warden.spec().cause,
+                _ => Kind::Hollow.spec().cause,
+            };
+            self.hurt_player(1, vel.normalized(), cause);
+        }
+    }
+
+    /// Moves thrown weapons and lands them as pickups.
+    pub(super) fn update_thrown(&mut self, dt: f32) {
+        for ti in 0..self.thrown.len() {
+            let t = &mut self.thrown[ti];
+            t.spin += dt * 20.0;
+            let (pos, hit) = self.map.move_slide(t.pos, t.vel * dt, 0.15);
+            t.pos = pos;
+            t.vel = t.vel * (-1.5 * dt).exp();
+            if hit {
+                t.vel = t.vel * -0.4;
+                t.spent = true;
+                if t.vel.length() > 3.0 {
+                    self.cue_at(Sfx::Clang, pos);
+                    self.fx.sparks(pos, Vec2::ZERO, 4);
+                }
+            }
+            let t = &self.thrown[ti];
+            let (tpos, tvel, spent, from_player) = (t.pos, t.vel, t.spent, t.from_player);
+            if !spent && from_player {
+                let dir = tvel.normalized();
+                let target = self
+                    .enemies
+                    .iter()
+                    .position(|e| !e.dead && e.pos.distance(tpos) < e.radius() + 0.35);
+                if let Some(i) = target {
+                    let dmg = self.perks.throw_damage();
+                    let stun = self.perks.throw_stun();
+                    self.hurt_enemy(i, dmg, dir, 8.0, stun, How::Thrown);
+                    self.cue_at(Sfx::Clang, tpos);
+                    let t = &mut self.thrown[ti];
+                    t.spent = true;
+                    t.vel = t.vel * -0.25;
+                }
+            }
+            let t = &mut self.thrown[ti];
+            if t.vel.length() < 1.5 {
+                t.dead = true;
+                self.pickups.push(Pickup {
+                    pos: t.pos,
+                    held: t.held,
+                    age: 0.0,
+                });
+            }
+        }
+    }
+
+    pub(super) fn update_beams(&mut self, dt: f32) {
+        for b in &mut self.beams {
+            b.life -= dt.max(0.004);
+        }
+        self.beams.retain(|b| b.life > 0.0);
+    }
+
+    pub(super) fn sweep_dead(&mut self) {
+        self.bullets.retain(|b| !b.dead);
+        self.thrown.retain(|t| !t.dead);
+        self.enemies.retain(|e| !e.dead);
+    }
+
+    /// Damages an enemy, killing it at zero health.
+    pub(super) fn hurt_enemy(
+        &mut self,
+        i: usize,
+        damage: i32,
+        dir: Vec2,
+        knockback: f32,
+        stun: f32,
+        how: How,
+    ) {
+        let e = &mut self.enemies[i];
+        if e.dead {
+            return;
+        }
+        e.hp -= damage;
+        e.flash = 0.12;
+        e.push += dir * knockback;
+        if e.kind != Kind::Warden {
+            e.stun = e.stun.max(stun);
+            e.windup = 0.0;
+            e.charge = 0.0;
+        }
+        e.mind = Mind::Hunting;
+        let (pos, kind) = (e.pos, e.kind);
+        self.fx.blood(pos, dir, 8 + damage as usize * 3);
+        self.cue_at(Sfx::Flesh, pos);
+        if self.enemies[i].hp <= 0 {
+            self.kill(i, dir, how);
+        } else if kind == Kind::Warden {
+            self.fx.kick(0.3);
+        }
+    }
+
+    /// Scores, splatters and drops loot for a dead enemy.
+    fn kill(&mut self, i: usize, dir: Vec2, how: How) {
+        let e = &mut self.enemies[i];
+        e.dead = true;
+        let (pos, kind, held) = (e.pos, e.kind, e.held);
+        let spec = kind.spec();
+        self.kills += 1;
+        self.combo += 1;
+        self.combo_timer = 3.0;
+        let mult = match how {
+            How::Shot => 1.0,
+            How::Melee => 1.5,
+            How::Thrown => 2.0,
+        };
+        let combo = 1.0 + (self.combo.saturating_sub(1)) as f32 * 0.25;
+        let gained = (spec.score as f32 * mult * combo * (1.0 + self.depth as f32 * 0.1)) as u64;
+        self.score += gained;
+        let label = match how {
+            How::Thrown => format!("+{gained} BRUTAL"),
+            How::Melee => format!("+{gained} SAVAGE"),
+            How::Shot if self.combo >= 3 => format!("+{gained} ×{}", self.combo),
+            How::Shot => format!("+{gained}"),
+        };
+        let color = self.combo_color();
+        self.fx.floater(pos, label, color);
+        let big = matches!(kind, Kind::Brute | Kind::Warden);
+        self.fx
+            .gibs(pos, dir, spec.color, if big { 24 } else { 10 });
+        self.map.add_blood(pos, 0.6);
+        self.fx.kick(if big { 2.5 } else { 0.7 });
+        self.cue_at(Sfx::Gib, pos);
+        if kind == Kind::Warden {
+            self.fx.flash = 1.0;
+            self.cue(Sfx::Roar);
+        }
+        // Drops.
+        let drop = if !held.is_fists() {
+            Some(Held {
+                weapon: held.weapon,
+                ammo: held.ammo,
+            })
+        } else if self.rng.chance(self.perks.drop_chance()) || kind == Kind::Warden {
+            let w = *self.rng.pick(&Weapon::DROPS).unwrap_or(&Weapon::Cleaver);
+            Some(Held::full(w))
+        } else {
+            None
+        };
+        if let Some(held) = drop {
+            self.pickups.push(Pickup {
+                pos,
+                held,
+                age: 0.0,
+            });
+        }
+        if self.player.hp < self.player.max_hp && self.rng.chance(self.perks.heal_chance()) {
+            self.player.hp += 1;
+            self.fx.floater(self.player.pos, "+♥", BLOOD);
+        }
+    }
+
+    /// Damages the player unless they are invulnerable.
+    pub(super) fn hurt_player(&mut self, damage: i32, dir: Vec2, cause: &'static str) {
+        let p = &mut self.player;
+        if !p.alive || p.iframes > 0.0 || self.phase != Phase::Playing {
+            return;
+        }
+        p.hp -= damage;
+        p.iframes = 1.0;
+        p.push += dir * 10.0;
+        let pos = p.pos;
+        self.fx.hurt = 1.0;
+        self.fx.kick(2.0);
+        self.fx.blood(pos, dir, 16);
+        self.cue(Sfx::Hurt);
+        if self.player.hp <= 0 {
+            self.player.alive = false;
+            self.player.hp = 0;
+            self.cause = cause;
+            self.death_timer = 1.6;
+            self.fx.gibs(pos, dir, BONE, 30);
+            self.fx.flash = 0.6;
+            self.fx.kick(3.0);
+            self.cue(Sfx::Death);
+            let drop = std::mem::replace(&mut self.player.held, Held::FISTS);
+            if !drop.is_fists() {
+                self.pickups.push(Pickup {
+                    pos,
+                    held: drop,
+                    age: 0.0,
+                });
+            }
+        } else {
+            self.fx.floater(pos, "-♥", EMBER);
+        }
+    }
+}
