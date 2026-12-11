@@ -1,0 +1,30 @@
+[package]
+name = "dead-still"
+version = "0.1.0"
+edition = "2024"
+description = "An endless terminal horror shooter where time only moves when you do."
+license = "MIT"
+readme = "README.md"
+keywords = ["game", "tui", "terminal", "horror", "roguelite"]
+categories = ["games", "command-line-utilities"]
+
+[features]
+default = ["audio"]
+# Synthesized music and sound effects. Build with --no-default-features to leave out the audio stack.
+audio = ["dep:kira"]
+
+[dependencies]
+anyhow = "1.0.104"
+crossterm = "0.29.0"
+device_query = "4.0.1"
+kira = { version = "0.12.6", default-features = false, features = ["cpal"], optional = true }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
