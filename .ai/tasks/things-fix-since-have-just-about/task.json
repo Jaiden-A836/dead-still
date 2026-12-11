@@ -1,0 +1,48 @@
+{
+ "slug": "things-fix-since-have-just-about",
+ "title": "Things to fix (since I have just about",
+ "goal": "PERFECT! now things to fix (since I have just about a percneatge of the limit left, we have a tiny bit of time to tweak soem thigns):\n1. fix input (look at scrapyard-dawn, it fixes input correctly and allows it to feel modern and isntant)\n2. Game is too small, needs to be more zoomed in on player so it's eaiser to see and play\n3. while you still have time (if possible), I want you to add several different enemsi types and make combat a bit more fun, and add simple progresison tree/xp/upgrades if possible, *BUT* it has to be simplstic due to time (ONLY DO THIS IF YOU HAVE ENOUGH TIME. due to claude code's limits, it's currenlty at 99%, which means there's not a lot of time, hwoever it might be possible to do this correctly)...\n4. Difertnly do this: tweak the game design a bit, make it mroe focused on fast paced action/dratmic kinda style that is gory, rahter than pure hroror. horror aspect is good, I jsut need it to be tweaked",
+ "status": "active",
+ "created": 1796948097.6549,
+ "source": "prompt",
+ "next_id": 5,
+ "steps": [
+  {
+   "id": 1,
+   "text": "Fix input (look at scrapyard-dawn, it fixes input correctly and allows it to feel modern and isntant)",
+   "state": "todo",
+   "draft": true,
+   "checks": {},
+   "result": null
+  },
+  {
+   "id": 2,
+   "text": "Game is too small, needs to be more zoomed in on player so it's eaiser to see and play",
+   "state": "todo",
+   "draft": true,
+   "checks": {},
+   "result": null
+  },
+  {
+   "id": 3,
+   "text": "While you still have time (if possible), I want you to add several different enemsi types and make combat a bit more fun, and add simple progresison tree/xp/upgrades if possible, *BUT* it has to be si",
+   "state": "todo",
+   "draft": true,
+   "checks": {},
+   "result": null
+  },
+  {
+   "id": 4,
+   "text": "Difertnly do this: tweak the game design a bit, make it mroe focused on fast paced action/dratmic kinda style that is gory, rahter than pure hroror. horror aspect is good, I jsut need it to be tweaked",
+   "state": "todo",
+   "draft": true,
+   "checks": {},
+   "result": null
+  }
+ ],
+ "notes": [],
+ "log": [],
+ "touched": [],
+ "start_head": "0fa9bb4c785e7bcb203d2340a0393f28757ee7d5",
+ "updated": 1796948097.670295
+}
