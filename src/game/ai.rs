@@ -1,18 +1,20 @@
-//! How each kind of enemy hunts. Every attack winds up first, so the player
-//! can read it in frozen time and answer it.
+//! How each enemy hunts, driven by its genome. Every attack winds up first,
+//! so the player can read it in frozen time and answer it.
 
 use crate::math::Vec2;
 use crate::sound::Sfx;
 
 use super::Game;
 use super::actors::{Bullet, BulletKind, Enemy, Kind, Mind};
-use super::weapon::{Held, Weapon};
+use super::combat::How;
+use super::genome::{Attack, Mover, Quirk};
+use super::weapon::{Held, Rider};
 
 /// What an enemy decided to do this frame, applied after the loop so the
 /// enemy list is not borrowed while the world changes.
 enum Deed {
     Melee { damage: i32, reach: f32 },
-    Shoot { weapon: Weapon },
+    Shoot { held: Held },
     Spit,
     Ring { count: usize },
     Summon,
@@ -29,25 +31,46 @@ impl Game {
         let mut deeds: Vec<(usize, Deed)> = Vec::new();
         let mut screams: Vec<Vec2> = Vec::new();
         let mut charges: Vec<Vec2> = Vec::new();
+        let mut slams: Vec<(usize, Vec2)> = Vec::new();
+        let mut bleeds: Vec<usize> = Vec::new();
         for i in 0..self.enemies.len() {
             let e = &mut self.enemies[i];
             e.flash = (e.flash - dt).max(0.0);
             e.alert = (e.alert - dt).max(0.0);
             e.cooldown -= dt;
+            if e.bleed > 0.0 {
+                e.bleed -= dt;
+                e.bleed_tick += dt;
+                if e.bleed_tick >= 0.5 {
+                    e.bleed_tick = 0.0;
+                    bleeds.push(i);
+                }
+            }
+            if e.g.has(Quirk::Regrowing) && e.hp < e.max_hp {
+                e.regrow += dt;
+                if e.regrow >= 3.0 {
+                    e.regrow = 0.0;
+                    e.hp += 1;
+                }
+            }
             // Knockback and stun.
             let push = e.push * dt;
+            let force = e.push.length();
             e.push = e.push * (-8.0 * dt).exp();
             let r = e.radius();
-            let (pos, _) = self.map.move_slide(e.pos, push, r);
+            let (pos, bumped) = self.map.move_slide(e.pos, push, r);
             e.pos = pos;
+            if bumped && force > 6.0 && !e.g.boss {
+                slams.push((i, e.push.normalized()));
+                e.push = Vec2::ZERO;
+            }
             if e.stun > 0.0 {
                 e.stun -= dt;
                 continue;
             }
             let to = player - e.pos;
             let dist = to.length();
-            let spec = e.kind.spec();
-            let sees = alive && dist < spec.sight && self.map.los(e.pos, player);
+            let sees = alive && dist < e.g.sight && self.map.los(e.pos, player);
             if e.mind == Mind::Idle {
                 if sees {
                     e.mind = Mind::Hunting;
@@ -71,10 +94,11 @@ impl Game {
             // A charge or lunge in progress.
             if e.charge > 0.0 {
                 e.charge -= dt;
-                let speed = if e.kind == Kind::Brute { 13.0 } else { 15.0 };
+                let heavy = e.g.attack == Attack::Charge;
+                let speed = if heavy { 13.0 } else { 15.0 };
                 let (pos, hit) = self.map.move_slide(e.pos, e.aim * speed * dt, r);
                 e.pos = pos;
-                if hit && e.kind == Kind::Brute {
+                if hit && heavy {
                     e.charge = 0.0;
                     e.stun = 1.2;
                     self.fx.kick(1.5);
@@ -82,8 +106,13 @@ impl Game {
                 }
                 if e.pos.distance(player) < r + 0.5 {
                     e.charge = 0.0;
-                    let damage = if e.kind == Kind::Brute { 2 } else { 1 };
-                    deeds.push((i, Deed::Melee { damage, reach: 1.5 }));
+                    deeds.push((
+                        i,
+                        Deed::Melee {
+                            damage: e.g.damage,
+                            reach: 1.5,
+                        },
+                    ));
                 }
                 continue;
             }
@@ -94,37 +123,40 @@ impl Game {
                 self.map.downhill(&self.flow, e.pos)
             };
             let step;
-            match e.kind {
-                Kind::Crawler | Kind::Shambler => {
-                    let jitter = if e.kind == Kind::Crawler {
+            let close = r + 0.9 + (e.g.reach - 1.0).max(0.0) * 0.4;
+            match e.g.mover {
+                Mover::Jitter | Mover::Chase => {
+                    step = if e.g.mover == Mover::Jitter {
                         chase.rotated((self.clock * 7.0 + e.phase * 9.0).sin() * 0.5)
                     } else {
                         chase
                     };
-                    step = jitter;
-                    if dist < r + 0.9 && e.cooldown <= 0.0 {
-                        e.windup = if e.kind == Kind::Crawler { 0.22 } else { 0.5 };
-                        e.aim = dir;
+                    let ready = e.cooldown <= 0.0;
+                    match e.g.attack {
+                        Attack::Lunge if sees && dist < 5.5 && ready => {
+                            e.windup = e.g.windup;
+                            e.aim = dir;
+                        }
+                        Attack::Charge if sees && dist < 10.0 && ready => {
+                            e.windup = e.g.windup;
+                            e.aim = dir;
+                            charges.push(e.pos);
+                        }
+                        Attack::Claw if dist < close && ready => {
+                            e.windup = e.g.windup;
+                            e.aim = dir;
+                        }
+                        _ => {}
                     }
                 }
-                Kind::Hollow => {
-                    if e.held.ready() && !e.held.is_fists() {
-                        if sees && dist < 12.0 {
-                            step = keep_distance(dir, dist, 4.0, 9.0, e.phase, self.clock);
-                            if e.cooldown <= 0.0 {
-                                e.windup = 0.55;
-                                e.aim = dir;
-                            }
-                        } else {
-                            step = chase;
-                        }
-                    } else {
-                        // Out of ammo: hurl the gun, then claw.
+                Mover::Keep => {
+                    let gun = e.g.attack == Attack::Shoot;
+                    if gun && (e.held.is_fists() || !e.held.ready()) {
+                        // Out of ammo or disarmed: hurl what is left, then claw.
                         if !e.held.is_fists() && sees {
                             let held = std::mem::replace(&mut e.held, Held::FISTS);
-                            let from = e.pos;
                             self.thrown.push(super::actors::Thrown {
-                                pos: from,
+                                pos: e.pos,
                                 vel: dir * 16.0,
                                 held,
                                 from_player: false,
@@ -134,48 +166,41 @@ impl Game {
                             });
                         }
                         step = chase;
-                        if dist < r + 0.9 && e.cooldown <= 0.0 {
+                        if dist < close && e.cooldown <= 0.0 {
                             e.windup = 0.3;
                             e.aim = dir;
                         }
-                    }
-                }
-                Kind::Wretch => {
-                    if sees && dist < 11.0 {
-                        step = keep_distance(dir, dist, 5.0, 8.0, e.phase, self.clock);
-                        if e.cooldown <= 0.0 {
-                            e.windup = 0.6;
-                            e.aim = dir;
-                        }
                     } else {
-                        step = chase;
+                        let (near, far, range) = match e.g.attack {
+                            Attack::Shoot => (4.0, 9.0, 12.0),
+                            Attack::Spit => (5.0, 8.0, 11.0),
+                            _ => (4.5, 8.5, 11.0),
+                        };
+                        if sees && dist < range {
+                            step = keep_distance(dir, dist, near, far, e.phase, self.clock);
+                            if e.cooldown <= 0.0 {
+                                e.windup = e.g.windup;
+                                e.aim = dir;
+                            }
+                        } else {
+                            step = chase;
+                        }
                     }
                 }
-                Kind::Stalker => {
-                    step = chase;
-                    if sees && dist < 5.5 && e.cooldown <= 0.0 {
-                        e.windup = 0.35;
-                        e.aim = dir;
-                    }
-                }
-                Kind::Brute => {
-                    step = chase;
-                    if sees && dist < 10.0 && e.cooldown <= 0.0 {
-                        e.windup = 0.8;
-                        e.aim = dir;
-                        charges.push(e.pos);
-                    }
-                }
-                Kind::Warden => {
+                Mover::Boss => {
                     step = if sees { dir } else { chase };
                     if sees && e.cooldown <= 0.0 {
-                        e.windup = if e.hp * 2 < e.max_hp { 0.5 } else { 0.8 };
+                        e.windup = if e.hp * 2 < e.max_hp { 0.5 } else { e.g.windup };
                         e.aim = dir;
                     }
                 }
             }
-            let speed = e.speed;
-            let (pos, _) = self.map.move_slide(e.pos, step * speed * dt, r);
+            let frenzy = if e.g.has(Quirk::Berserk) && e.hp * 2 < e.max_hp {
+                1.5
+            } else {
+                1.0
+            };
+            let (pos, _) = self.map.move_slide(e.pos, step * e.speed * frenzy * dt, r);
             e.pos = pos;
         }
         self.separate();
@@ -184,6 +209,19 @@ impl Game {
         }
         for at in screams {
             self.cue_at(Sfx::Scream, at);
+        }
+        for (i, dir) in slams {
+            let pos = self.enemies[i].pos;
+            self.fx.sparks(pos, -dir, 6);
+            self.fx.floater(pos, "SLAM", crate::color::BONE);
+            self.fx.kick(0.8);
+            self.cue_at(Sfx::Clang, pos);
+            self.hurt_enemy(i, 2, dir, 0.0, 0.7, How::Melee);
+        }
+        for i in bleeds {
+            if !self.enemies[i].dead {
+                self.hurt_enemy(i, 1, Vec2::ZERO, 0.0, 0.0, How::Shot);
+            }
         }
         for (i, deed) in deeds {
             self.perform(i, deed);
@@ -223,30 +261,45 @@ impl Game {
         if e.dead {
             return;
         }
-        let (pos, aim, kind) = (e.pos, e.aim, e.kind);
-        let cause = kind.spec().cause;
+        let (pos, aim) = (e.pos, e.aim);
+        let cause = e.g.cause.clone();
+        let radius = e.radius();
         match deed {
             Deed::Melee { damage, reach } => {
                 e.cooldown = 0.9;
+                let (damage, reach) = if e.held.is_fists() || !e.held.weapon.is_melee() {
+                    (damage, reach)
+                } else {
+                    let w = e.held.spec();
+                    (
+                        damage.max(w.damage.min(damage + 2)),
+                        reach + (w.reach - 1.35).max(0.0) * 0.5,
+                    )
+                };
                 self.fx.swing(pos, aim, reach * 0.8);
-                if self.player.pos.distance(pos) < reach + e_radius(kind) {
+                if self.player.pos.distance(pos) < reach + radius {
+                    let before = self.player.hp;
                     self.hurt_player(damage, aim, cause);
+                    let e = &mut self.enemies[i];
+                    if self.player.hp < before && e.g.has(Quirk::Hungry) {
+                        e.hp = (e.hp + 1).min(e.max_hp);
+                    }
                 } else {
                     self.cue_at(Sfx::Swing, pos);
                 }
             }
-            Deed::Shoot { weapon } => {
-                let spec = weapon.spec();
+            Deed::Shoot { held } => {
+                let spec = held.spec();
                 e.held.ammo = e.held.ammo.saturating_sub(1);
                 e.cooldown = 1.1 + spec.cooldown * 3.0;
                 let pellets = spec.pellets.clamp(1, 5);
+                let damage = if spec.damage >= 4 { 2 } else { 1 };
                 for _ in 0..pellets {
                     let dir = aim.rotated(self.rng.signed() * (spec.spread + 0.04));
-                    self.bullets.push(enemy_bullet(
-                        pos + aim * 0.5,
-                        dir * spec.speed * 0.42,
-                        BulletKind::Slug,
-                    ));
+                    let mut b =
+                        enemy_bullet(pos + aim * 0.5, dir * spec.speed * 0.42, BulletKind::Slug);
+                    b.damage = damage;
+                    self.bullets.push(b);
                 }
                 self.fx
                     .light(pos, 3.5, crate::color::rgb(255, 80, 40), 0.15);
@@ -296,10 +349,6 @@ impl Game {
     }
 }
 
-const fn e_radius(kind: Kind) -> f32 {
-    kind.spec().radius
-}
-
 /// A bullet fired by an enemy.
 fn enemy_bullet(pos: Vec2, vel: Vec2, kind: BulletKind) -> Bullet {
     Bullet {
@@ -312,35 +361,37 @@ fn enemy_bullet(pos: Vec2, vel: Vec2, kind: BulletKind) -> Bullet {
         bounces: 0,
         life: 4.0,
         hits: Vec::new(),
+        rider: Rider::default(),
         dead: false,
     }
 }
 
 /// The attack a finished wind-up turns into.
 fn strike(e: &mut Enemy) -> Option<Deed> {
-    match e.kind {
-        Kind::Crawler => Some(Deed::Melee {
-            damage: 1,
-            reach: 1.0,
+    match e.g.attack {
+        Attack::Claw => Some(Deed::Melee {
+            damage: e.g.damage,
+            reach: e.g.reach,
         }),
-        Kind::Shambler => Some(Deed::Melee {
-            damage: 1,
-            reach: 1.4,
-        }),
-        Kind::Hollow if e.held.is_fists() => Some(Deed::Melee {
+        Attack::Shoot if e.held.is_fists() || !e.held.ready() => Some(Deed::Melee {
             damage: 1,
             reach: 1.1,
         }),
-        Kind::Hollow => Some(Deed::Shoot {
-            weapon: e.held.weapon,
+        Attack::Shoot => Some(Deed::Shoot { held: e.held }),
+        Attack::Spit => Some(Deed::Spit),
+        Attack::Burst => Some(Deed::Ring {
+            count: 6 + e.g.rarity.tier() as usize * 2,
         }),
-        Kind::Wretch => Some(Deed::Spit),
-        Kind::Stalker | Kind::Brute => {
-            e.charge = if e.kind == Kind::Brute { 0.9 } else { 0.3 };
+        Attack::Lunge | Attack::Charge => {
+            e.charge = if e.g.attack == Attack::Charge {
+                0.9
+            } else {
+                0.3
+            };
             e.cooldown = 2.0;
             None
         }
-        Kind::Warden => {
+        Attack::Boss => {
             e.pattern = (e.pattern + 1) % 3;
             Some(match e.pattern {
                 0 => Deed::Summon,

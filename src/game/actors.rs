@@ -4,7 +4,8 @@
 use crate::color::{BILE, BLOOD, BONE, RUST, Rgb, SICK, VIOLET, rgb};
 use crate::math::Vec2;
 
-use super::weapon::Held;
+use super::genome::Genome;
+use super::weapon::{Held, Rider};
 
 pub const PLAYER_RADIUS: f32 = 0.3;
 pub const PLAYER_SPEED: f32 = 7.5;
@@ -32,6 +33,14 @@ pub struct Player {
     /// Recent effort, which keeps time running for a moment after acting.
     pub effort: f32,
     pub alive: bool,
+    /// Real seconds of invulnerability left from a dash, with a grace after it.
+    pub dash_ghost: f32,
+    /// Where the melee combo stands: 0, 1, then the finisher at 2.
+    pub combo_step: u8,
+    /// Real seconds left to chain the next swing.
+    pub combo_time: f32,
+    /// Enemies the current dash already cut.
+    pub dash_hit: Vec<u32>,
 }
 
 impl Player {
@@ -52,7 +61,16 @@ impl Player {
             swing_dir: Vec2::new(1.0, 0.0),
             effort: 0.0,
             alive: true,
+            dash_ghost: 0.0,
+            combo_step: 0,
+            combo_time: 0.0,
+            dash_hit: Vec::new(),
         }
+    }
+
+    /// Whether nothing can hurt the player right now.
+    pub fn invulnerable(&self) -> bool {
+        self.iframes > 0.0 || self.dash_ghost > 0.0
     }
 
     /// Whether a dash is underway.
@@ -98,6 +116,19 @@ impl Kind {
         Self::Stalker,
         Self::Brute,
     ];
+
+    /// The kind's name.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Crawler => "Crawler",
+            Self::Hollow => "Hollow",
+            Self::Shambler => "Shambler",
+            Self::Wretch => "Wretch",
+            Self::Stalker => "Stalker",
+            Self::Brute => "Brute",
+            Self::Warden => "Warden",
+        }
+    }
 
     /// The kind's fixed numbers.
     pub const fn spec(self) -> KindSpec {
@@ -201,7 +232,7 @@ pub enum Mind {
 /// One enemy on the floor.
 pub struct Enemy {
     pub id: u32,
-    pub kind: Kind,
+    pub g: Genome,
     pub pos: Vec2,
     pub push: Vec2,
     pub hp: i32,
@@ -227,28 +258,41 @@ pub struct Enemy {
     /// Which attack the Warden uses next.
     pub pattern: u8,
     pub dead: bool,
+    /// The last spike rise that cut it, so one rise cuts once.
+    pub trap: i64,
+    /// Seconds of bleeding left.
+    pub bleed: f32,
+    pub bleed_tick: f32,
+    /// Seconds toward the next point of regrown health.
+    pub regrow: f32,
     /// Animation phase, so a group does not move in lockstep.
     pub phase: f32,
 }
 
 impl Enemy {
+    /// A hand-made enemy.
     pub fn new(id: u32, kind: Kind, pos: Vec2, depth: u32, held: Held, phase: f32) -> Self {
-        let spec = kind.spec();
-        let bonus = if kind == Kind::Warden {
+        let mut g = Genome::preset(kind);
+        g.held = held;
+        Self::from_genome(id, g, pos, depth, phase)
+    }
+
+    /// An enemy built from a genome, tougher on deeper floors.
+    pub fn from_genome(id: u32, g: Genome, pos: Vec2, depth: u32, phase: f32) -> Self {
+        let bonus = if g.boss {
             depth as i32 * 4
         } else {
             depth as i32 / 5
         };
-        let hp = spec.hp + bonus;
+        let hp = g.hp + bonus;
         Self {
             id,
-            kind,
             pos,
             push: Vec2::ZERO,
             hp,
             max_hp: hp,
-            speed: spec.speed * (1.0 + (depth as f32 * 0.02).min(0.3)),
-            held,
+            speed: g.speed * (1.0 + (depth as f32 * 0.02).min(0.3)),
+            held: g.held,
             mind: Mind::Idle,
             cooldown: 1.0 + phase,
             windup: 0.0,
@@ -261,13 +305,18 @@ impl Enemy {
             wander_time: 0.0,
             pattern: 0,
             dead: false,
+            trap: -1,
+            bleed: 0.0,
+            bleed_tick: 0.0,
+            regrow: 0.0,
             phase,
+            g,
         }
     }
 
     /// Body half-size in tiles.
     pub fn radius(&self) -> f32 {
-        self.kind.spec().radius
+        self.g.radius
     }
 }
 
@@ -304,6 +353,8 @@ pub struct Bullet {
     pub life: f32,
     /// Enemies already hit, so a piercing round hits each body once.
     pub hits: Vec<u32>,
+    /// What its hits do besides damage.
+    pub rider: Rider,
     pub dead: bool,
 }
 
