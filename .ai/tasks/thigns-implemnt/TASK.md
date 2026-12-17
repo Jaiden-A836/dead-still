@@ -2,7 +2,7 @@
 
 <!-- Rendered from task.json. Change it with `dotfiles ai task`, not by editing this file. -->
 
-Status: active · started 2026-12-17 16:59 · updated 2026-12-17 17:16
+Status: active · started 2026-12-17 16:59 · updated 2026-12-17 17:24
 
 ## Goal
 
@@ -24,3 +24,5 @@ Thigns to implemnt:
 ## Log
 
 - 2026-12-17 17:16 prompt: PERFECT! next to implemnt: 1. All enemies need to be more prodcul (so instead of hardcoding all of them, maybe 10% or even 25% of them can b
+- 2026-12-17 17:23 prompt: WRNING: 99% of weekly limit done, about 1% left until session clsoes. you've been warned
+- 2026-12-17 17:24 prompt: do this: pelase fix any warnings/erros and leave it in a funcitla state, then maybe leave some handoff docs. After that, commit/push all cha

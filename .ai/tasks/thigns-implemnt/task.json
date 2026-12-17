@@ -29,9 +29,17 @@
   {
    "at": 1797549410.778551,
    "text": "prompt: PERFECT! next to implemnt: 1. All enemies need to be more prodcul (so instead of hardcoding all of them, maybe 10% or even 25% of them can b"
+  },
+  {
+   "at": 1797549815.1504178,
+   "text": "prompt: WRNING: 99% of weekly limit done, about 1% left until session clsoes. you've been warned"
+  },
+  {
+   "at": 1797549863.589535,
+   "text": "prompt: do this: pelase fix any warnings/erros and leave it in a funcitla state, then maybe leave some handoff docs. After that, commit/push all cha"
   }
  ],
  "touched": [],
  "start_head": "53829528cceb84d4e4958d231b38f3ee40b6753e",
- "updated": 1797549410.778663
+ "updated": 1797549863.589578
 }
