@@ -1,0 +1,37 @@
+{
+ "slug": "thigns-implemnt",
+ "title": "Thigns to implemnt",
+ "goal": "Thigns to implemnt:\n1. expand map generation, add variety; dont just add *more halls*, maybe acutally add doors to the game, traps, maybe some other htings and decorations (maybe some blood and other things)\n2. Expand upgrade system: make it 90% prodcual and 10% base upgades(at least 20 upgrades will be coded in, the rest will be 100% prodcually genrated)",
+ "status": "active",
+ "created": 1797548383.1081479,
+ "source": "prompt",
+ "next_id": 3,
+ "steps": [
+  {
+   "id": 1,
+   "text": "Expand map generation, add variety; dont just add *more halls*, maybe acutally add doors to the game, traps, maybe some other htings and decorations (maybe some blood and other things)",
+   "state": "todo",
+   "draft": true,
+   "checks": {},
+   "result": null
+  },
+  {
+   "id": 2,
+   "text": "Expand upgrade system: make it 90% prodcual and 10% base upgades(at least 20 upgrades will be coded in, the rest will be 100% prodcually genrated)",
+   "state": "todo",
+   "draft": true,
+   "checks": {},
+   "result": null
+  }
+ ],
+ "notes": [],
+ "log": [
+  {
+   "at": 1797549410.778551,
+   "text": "prompt: PERFECT! next to implemnt: 1. All enemies need to be more prodcul (so instead of hardcoding all of them, maybe 10% or even 25% of them can b"
+  }
+ ],
+ "touched": [],
+ "start_head": "53829528cceb84d4e4958d231b38f3ee40b6753e",
+ "updated": 1797549410.778663
+}
