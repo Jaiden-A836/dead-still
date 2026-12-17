@@ -5,13 +5,16 @@ pub mod actors;
 mod ai;
 mod combat;
 pub mod fx;
+pub mod genome;
 pub mod light;
 pub mod map;
 pub mod perks;
+pub mod rarity;
 pub mod theme;
 pub mod weapon;
+mod world;
 
-use crate::color::{BLOOD, BONE, EMBER, Rgb, rgb};
+use crate::color::{BLOOD, EMBER, Rgb, rgb};
 use crate::math::{Vec2, approach};
 use crate::rng::Rng;
 use crate::save::Record;
@@ -22,7 +25,7 @@ use actors::{Beam, Bullet, Enemy, Kind, Pickup, Player, Thrown};
 use fx::Fx;
 use light::{LightMap, Source};
 use map::Map;
-use perks::{Perk, Perks};
+use perks::{Perk, Perks, Upgrade};
 use theme::Theme;
 use weapon::{Held, Weapon};
 
@@ -88,12 +91,16 @@ pub struct Game {
     breed_timer: f32,
     breed_waves: u8,
     heartbeat: f32,
-    pub cause: &'static str,
+    pub cause: String,
+    pub hitstop: f32,
+    pub floor_rarity: rarity::Rarity,
     death_timer: f32,
-    pub offer: Vec<Perk>,
+    pub offer: Vec<Upgrade>,
     pub cursor: usize,
     pub floor_seed: u64,
     next_id: u32,
+    /// Killing blows already survived on this floor.
+    wind_used: u8,
     pub quit: bool,
     empty_nag: f32,
 }
@@ -141,12 +148,15 @@ impl Game {
             breed_timer: 0.0,
             breed_waves: 0,
             heartbeat: 0.0,
-            cause: "",
+            cause: String::new(),
+            hitstop: 0.0,
+            floor_rarity: rarity::Rarity::Common,
             death_timer: 0.0,
             offer: Vec::new(),
             cursor: 0,
             floor_seed,
             next_id: 1,
+            wind_used: 0,
             quit: false,
             empty_nag: 0.0,
         }
@@ -205,7 +215,13 @@ impl Game {
         let mut frng = Rng::new(self.floor_seed);
         let w = 56 + (self.depth as i32 * 3).min(30);
         let h = 30 + (self.depth as i32).min(14);
-        self.map = Map::generate(&mut frng, w, h);
+        self.map = Map::generate_at(&mut frng, w, h, self.depth);
+        self.wind_used = 0;
+        self.floor_rarity = if self.depth > 1 {
+            rarity::Rarity::roll(&mut frng, self.depth, 0.0)
+        } else {
+            rarity::Rarity::Common
+        };
         self.theme = Theme::for_depth(self.depth, &mut frng);
         self.light = LightMap::new(w, h);
         self.enemies.clear();
@@ -216,7 +232,7 @@ impl Game {
         self.fx.clear();
         self.player.pos = Vec2::center_of(self.map.spawn);
         self.player.push = Vec2::ZERO;
-        self.player.max_hp = 3 + self.perks.max_hp_bonus();
+        self.player.max_hp = (3 + self.perks.max_hp_bonus()).max(1);
         self.player.hp = (self.player.hp + 1).min(self.player.max_hp).max(1);
         self.player.alive = true;
         self.camera = self.player.pos;
@@ -230,10 +246,18 @@ impl Game {
         let boss = self.depth.is_multiple_of(5);
         self.banner = Some(Banner {
             title: format!("DEPTH {}", self.depth),
-            subtitle: if boss {
-                format!("{} · the warden waits", self.theme.name)
-            } else {
-                self.theme.name.clone()
+            subtitle: {
+                let word = self.floor_rarity.floor_word();
+                let place = if word.is_empty() {
+                    self.theme.name.clone()
+                } else {
+                    format!("{word} · {}", self.theme.name)
+                };
+                if boss {
+                    format!("{place} · the warden waits")
+                } else {
+                    place
+                }
             },
             life: 3.0,
         });
@@ -272,63 +296,43 @@ impl Game {
                 0.0,
             ));
         }
-        let kinds: Vec<Kind> = Kind::SPAWNABLE
-            .into_iter()
-            .filter(|k| k.spec().min_depth <= self.depth)
-            .collect();
+        let floor_luck = (self.floor_rarity.power() - 1.0) * 0.4;
+        budget *= self.floor_rarity.power().powf(0.6);
         let mut guard = 0;
-        while budget >= 1.0 && guard < 200 {
+        while budget >= 1.0 && guard < 300 {
             guard += 1;
-            let Some(&kind) = frng.pick(&kinds) else {
-                break;
-            };
-            let cost = kind.spec().cost;
-            if cost > budget {
+            let g = genome::Genome::random(frng, self.depth, floor_luck);
+            if g.cost > budget {
                 continue;
             }
             let Some(&room) = frng.pick(&rooms_for_enemies) else {
                 break;
             };
-            let pack = if kind == Kind::Crawler { 3 } else { 1 };
-            for _ in 0..pack {
+            for _ in 0..g.pack {
                 if let Some(tile) = self.map.room_floor(frng, room) {
-                    let held = if kind == Kind::Hollow {
-                        let w = *frng
-                            .pick(&[
-                                Weapon::Pistol,
-                                Weapon::Pistol,
-                                Weapon::Shotgun,
-                                Weapon::Rifle,
-                            ])
-                            .unwrap_or(&Weapon::Pistol);
-                        Held::full(w)
-                    } else {
-                        Held::FISTS
-                    };
                     let id = self.id();
                     let phase = frng.f32();
-                    self.enemies.push(Enemy::new(
+                    self.enemies.push(Enemy::from_genome(
                         id,
-                        kind,
+                        g.clone(),
                         Vec2::center_of(tile),
                         self.depth,
-                        held,
                         phase,
                     ));
                 }
             }
-            budget -= cost;
+            budget -= g.cost;
         }
-        let weapons = 1 + frng.range(0, 3);
+        let weapons = 2 + frng.range(0, 3) + self.floor_rarity.tier() as i32 / 2;
+        let luck = floor_luck + self.perks.luck();
         for _ in 0..weapons {
             let Some(&room) = frng.pick(&rooms) else {
                 break;
             };
             if let Some(tile) = self.map.room_floor(frng, room) {
-                let w = *frng.pick(&Weapon::DROPS).unwrap_or(&Weapon::Cleaver);
                 self.pickups.push(Pickup {
                     pos: Vec2::center_of(tile),
-                    held: Held::full(w),
+                    held: Held::roll(frng, self.depth, luck),
                     age: 0.0,
                 });
             }
@@ -407,12 +411,16 @@ impl Game {
             }
         }
         if let Some(i) = pick {
-            let perk = self.offer[i];
-            self.perks.add(perk);
-            if perk == Perk::IronLungs {
-                self.player.max_hp = 3 + self.perks.max_hp_bonus();
-                self.player.hp = self.player.max_hp;
+            let upgrade = self.offer[i].clone();
+            self.perks.take(&upgrade);
+            let max_hp = (3 + self.perks.max_hp_bonus()).max(1);
+            if upgrade == Upgrade::Base(Perk::IronLungs) {
+                self.player.hp = max_hp;
+            } else if max_hp > self.player.max_hp {
+                self.player.hp += max_hp - self.player.max_hp;
             }
+            self.player.max_hp = max_hp;
+            self.player.hp = self.player.hp.min(max_hp);
             self.cue(Sfx::Perk);
             self.descend();
         }
@@ -441,7 +449,12 @@ impl Game {
         };
         let rate = if target > self.time_scale { 30.0 } else { 9.0 };
         self.time_scale = approach(self.time_scale, target, rate, dt).clamp(0.0, 1.0);
-        let wdt = dt * self.time_scale;
+        let wdt = if self.hitstop > 0.0 {
+            self.hitstop = (self.hitstop - dt).max(0.0);
+            0.0
+        } else {
+            dt * self.time_scale
+        };
 
         let p = &mut self.player;
         p.effort = (p.effort - dt).max(0.0);
@@ -449,6 +462,8 @@ impl Game {
         p.iframes = (p.iframes - wdt).max(0.0);
         p.dash_cooldown = (p.dash_cooldown - wdt).max(0.0);
         p.swing = (p.swing - dt).max(0.0);
+        p.dash_ghost = (p.dash_ghost - dt).max(0.0);
+        p.combo_time = (p.combo_time - dt).max(0.0);
 
         let tile = self.player.pos.tile();
         if tile != self.flow_from {
@@ -459,6 +474,8 @@ impl Game {
         self.update_bullets(wdt);
         self.update_thrown(wdt);
         self.update_beams(wdt);
+        self.update_traps(wdt);
+        self.update_doors();
         self.sweep_dead();
         for pk in &mut self.pickups {
             pk.age += dt;
@@ -500,7 +517,7 @@ impl Game {
                 self.fx.motes(Vec2::center_of(self.map.hatch), BLOOD, 1);
             }
             if self.player.pos.tile() == self.map.hatch && self.player.alive {
-                self.offer = self.perks.offer(&mut self.rng, 3);
+                self.offer = self.perks.offer(&mut self.rng, 3, self.depth);
                 self.cursor = 0;
                 self.phase = Phase::Choosing;
                 self.cue(Sfx::Descend);
@@ -575,6 +592,7 @@ impl Game {
             self.player.dash_time -= dt;
             delta = self.player.dash_dir * actors::DASH_SPEED * dt;
             acting = true;
+            self.dash_cut();
             if self.rng.chance(0.6) {
                 self.fx.smoke(self.player.pos, -self.player.dash_dir, 1);
             }
@@ -599,6 +617,8 @@ impl Game {
             self.player.dash_time = actors::DASH_TIME;
             self.player.dash_cooldown = self.perks.dash_cooldown();
             self.player.iframes = self.player.iframes.max(actors::DASH_TIME + 0.05);
+            self.player.dash_ghost = actors::DASH_TIME + 0.22;
+            self.player.dash_hit.clear();
             self.player.effort = 0.15;
             self.cue(Sfx::Dash);
             acting = true;
@@ -647,7 +667,7 @@ impl Game {
             return false;
         };
         let mut got = self.pickups.swap_remove(i);
-        if !got.held.weapon.is_melee() && got.held.ammo == got.held.weapon.spec().ammo {
+        if !got.held.weapon.is_melee() && got.held.ammo == got.held.spec().ammo {
             got.held.ammo = (f32::from(got.held.ammo) * self.perks.ammo_mult()) as u16;
         }
         let old = std::mem::replace(&mut self.player.held, got.held);
@@ -658,7 +678,7 @@ impl Game {
                 age: 0.0,
             });
         }
-        self.fx.floater(pos, got.held.weapon.spec().name, BONE);
+        self.fx.floater(pos, got.held.name(), got.held.name_color());
         self.cue(Sfx::Pickup);
         true
     }
@@ -705,6 +725,27 @@ impl Game {
                 radius: l.radius * t.sqrt(),
                 color: l.color.scale(t),
             });
+        }
+        let here = self.player.pos;
+        for p in &self.pickups {
+            if p.held.rarity >= rarity::Rarity::Rare && p.pos.distance(here) < 26.0 {
+                sources.push(Source {
+                    pos: p.pos,
+                    radius: 2.4,
+                    color: p.held.rarity.color().scale(0.4),
+                });
+            }
+        }
+        for &(x, y) in &self.map.candles {
+            let pos = Vec2::center_of((x, y));
+            if pos.distance(here) < 26.0 {
+                let k = 0.85 + 0.15 * (self.clock * 11.0 + x as f32 * 1.7).sin();
+                sources.push(Source {
+                    pos,
+                    radius: 3.4,
+                    color: rgb(255, 170, 80).scale(0.55 * k),
+                });
+            }
         }
         for b in &self.bullets {
             if !b.from_player {

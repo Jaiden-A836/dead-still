@@ -3,9 +3,11 @@
 
 mod screens;
 
-use crate::color::{ASH, BLACK, BLOOD, BONE, DIM, EMBER, FROST, GORE, Rgb, VOID, rgb};
-use crate::game::actors::{Kind, Mind};
-use crate::game::map::Tile;
+use crate::color::{ASH, BLACK, BLOOD, BONE, DIM, EMBER, FROST, GORE, RUST, Rgb, STEEL, VOID, rgb};
+use crate::game::actors::Mind;
+use crate::game::genome::{Attack, Quirk};
+use crate::game::map::{Deco, Spike, Tile};
+use crate::game::rarity::Rarity;
 use crate::game::{Game, HUD_BOTTOM, HUD_TOP, Phase, TILE_COLS, TILE_ROWS};
 use crate::math::Vec2;
 use crate::term::screen::Screen;
@@ -64,6 +66,33 @@ fn block(screen: &mut Screen, col: i32, row: i32, cell: impl Fn(i32, i32) -> (ch
     }
 }
 
+/// The glyph one cell of a floor decoration shows, if any.
+fn deco_cell(deco: Deco, dx: i32, dy: i32, at: (i32, i32), clock: f32) -> Option<(char, Rgb)> {
+    let here = (dx, dy) == at;
+    match deco {
+        Deco::None => None,
+        Deco::Bones => here.then_some(('%', BONE.scale(0.8))),
+        Deco::Skull => here.then_some(('◘', BONE)),
+        Deco::Rubble => here.then_some((':', rgb(130, 124, 116))),
+        Deco::Web => (dx == 0 && dy == 0).then_some(('╳', rgb(190, 190, 200).scale(0.7))),
+        Deco::Corpse => match (dx, dy) {
+            (0, 1) => Some((',', rgb(150, 60, 56))),
+            (1, 1) => Some(('▄', rgb(120, 76, 70))),
+            (2, 1) => Some(('▓', rgb(150, 60, 56))),
+            (3, 1) => Some(('°', rgb(210, 200, 180))),
+            _ => None,
+        },
+        Deco::Candle => match (dx, dy) {
+            (1, 0) => {
+                let k = 0.8 + 0.2 * (clock * 14.0 + at.0 as f32).sin();
+                Some(('¡', EMBER.scale(k)))
+            }
+            (1, 1) => Some(('╨', rgb(220, 210, 180))),
+            _ => None,
+        },
+    }
+}
+
 /// Draws the floor and everything on it.
 fn world(screen: &mut Screen, game: &mut Game) {
     let origin = game.camera_origin();
@@ -109,7 +138,13 @@ fn world(screen: &mut Screen, game: &mut Game) {
                     let g2 = if blood > 0.6 { '·' } else { ' ' };
                     let fg = lit(base.lerp(BLOOD, blood * 0.6));
                     let spot = (v % 4) as i32;
+                    let deco = game.map.deco[i];
+                    let deco_at = ((v >> 2) as i32 % 3 + 1, (v >> 4) as i32 % 2);
                     block(screen, col, row, |dx, dy| {
+                        if let Some((dg, dc)) = deco_cell(deco, dx, dy, deco_at, clock) {
+                            let c = if deco == Deco::Candle { dc } else { lit(dc) };
+                            return (dg, c, bg);
+                        }
                         if dx + dy * 2 == spot {
                             (g, fg, bg)
                         } else if (dx + dy * 3 + v as i32) % 5 == 0 {
@@ -119,10 +154,93 @@ fn world(screen: &mut Screen, game: &mut Game) {
                         }
                     });
                 }
+                Tile::Door => {
+                    let wood = rgb(150, 100, 52);
+                    let bg = lit(wood).scale(0.35);
+                    block(screen, col, row, |dx, dy| {
+                        if dx == 0 || dx == TILE_COLS - 1 {
+                            ('█', lit(rgb(70, 60, 56)), bg)
+                        } else if dx == 2 && dy == 1 {
+                            ('●', lit(STEEL), bg)
+                        } else {
+                            (if dy == 0 { '▒' } else { '▓' }, lit(wood), bg)
+                        }
+                    });
+                }
+                Tile::DoorOpen => {
+                    let wood = rgb(150, 100, 52);
+                    let bg = lit(theme.floor).scale(0.22);
+                    block(screen, col, row, |dx, _| {
+                        if dx == 0 {
+                            ('▌', lit(wood), bg)
+                        } else {
+                            (' ', bg, bg)
+                        }
+                    });
+                }
+                Tile::Crate => {
+                    let wood = rgb(130, 92, 50);
+                    let bg = lit(wood).scale(0.3);
+                    block(screen, col, row, |dx, dy| {
+                        if dy == 0 {
+                            ('▀', lit(wood.scale(1.2)), bg)
+                        } else if dx == 1 || dx == 2 {
+                            ('╪', lit(wood), bg)
+                        } else {
+                            ('▒', lit(wood.scale(0.8)), bg)
+                        }
+                    });
+                }
+                Tile::Spikes => {
+                    let bg = lit(theme.floor).scale(0.2);
+                    let state = game.map.spike_state(x, y);
+                    let blink = (clock * 12.0).sin() > 0.0;
+                    block(screen, col, row, |dx, dy| match state {
+                        Spike::Down => {
+                            if (dx + dy) % 2 == 0 {
+                                ('∙', lit(STEEL).scale(0.6), bg)
+                            } else {
+                                (' ', bg, bg)
+                            }
+                        }
+                        Spike::Warn => {
+                            if (dx + dy) % 2 == 0 {
+                                (
+                                    '^',
+                                    if blink {
+                                        lit(RUST)
+                                    } else {
+                                        lit(RUST).scale(0.5)
+                                    },
+                                    bg,
+                                )
+                            } else {
+                                (' ', bg, bg)
+                            }
+                        }
+                        Spike::Up => {
+                            if dy == 1 || dx % 2 == 0 {
+                                ('▲', lit(BONE), lit(GORE).scale(0.6))
+                            } else {
+                                (' ', bg, lit(GORE).scale(0.6))
+                            }
+                        }
+                    });
+                }
+                Tile::Snare => {
+                    let bg = lit(theme.floor).scale(0.2);
+                    block(screen, col, row, |dx, dy| match (dx, dy) {
+                        (1, 0) | (2, 1) => ('\\', lit(RUST), bg),
+                        (2, 0) | (1, 1) => ('/', lit(RUST), bg),
+                        _ => (' ', bg, bg),
+                    });
+                }
                 Tile::Hatch => {
                     let pulse = 0.6 + 0.4 * (clock * 4.0).sin();
                     let c = BLOOD.scale(pulse).add(lit(theme.floor).scale(0.3));
-                    block(screen, col, row, |_, _| ('▼', BONE.scale(pulse), c.scale(0.5)));
+                    block(screen, col, row, |_, _| {
+                        ('▼', BONE.scale(pulse), c.scale(0.5))
+                    });
                 }
             }
         }
@@ -139,13 +257,16 @@ fn world(screen: &mut Screen, game: &mut Game) {
             continue;
         }
         let (cx, cy) = at(p.pos);
-        let spec = p.held.weapon.spec();
+        let spec = p.held.spec();
         let bob = (game.clock * 4.0 + p.pos.x).sin() > 0.0;
-        let c = if bob {
-            spec.color
-        } else {
-            spec.color.scale(0.7)
-        };
+        let base = spec.color.lerp(
+            p.held.rarity.color(),
+            0.45 * (p.held.rarity.tier().min(2) as f32 / 2.0),
+        );
+        let c = if bob { base } else { base.scale(0.7) };
+        if p.held.rarity > Rarity::Common {
+            screen.put(cx, cy - 1, '·', p.held.rarity.color());
+        }
         screen.put(cx, cy, spec.glyph, c.scale(l.clamp(0.4, 1.0)));
     }
 
@@ -154,10 +275,10 @@ fn world(screen: &mut Screen, game: &mut Game) {
         if e.windup <= 0.0 || level_at(e.pos) < 0.05 {
             continue;
         }
-        let length = match e.kind {
-            Kind::Brute => 9.0,
-            Kind::Stalker => 5.0,
-            Kind::Hollow | Kind::Wretch => 6.0,
+        let length = match e.g.attack {
+            Attack::Charge => 9.0,
+            Attack::Lunge => 5.0,
+            Attack::Shoot | Attack::Spit => 6.0,
             _ => 0.0,
         };
         let mut d = 0.8;
@@ -186,21 +307,23 @@ fn world(screen: &mut Screen, game: &mut Game) {
     for t in &game.thrown {
         let (cx, cy) = at(t.pos);
         let spin = ['|', '/', '─', '\\'][(t.spin as usize) % 4];
-        screen.put(cx, cy, spin, t.held.weapon.spec().color);
+        screen.put(cx, cy, spin, t.held.spec().color);
     }
 
     for e in &game.enemies {
-        let spec = e.kind.spec();
+        let spec = &e.g;
         let l = level_at(e.pos);
         let near = e.pos.distance(game.player.pos);
-        let hidden = match e.kind {
-            Kind::Stalker => near > 3.5 && e.flash <= 0.0 && e.windup <= 0.0 && l < 1.5,
-            _ => l < 0.12,
+        let cloaked = e.g.has(Quirk::Cloaked);
+        let hidden = if cloaked {
+            near > 3.5 && e.flash <= 0.0 && e.windup <= 0.0 && l < 1.5
+        } else {
+            l < 0.12
         };
         let (cx, cy) = at(e.pos);
         if hidden {
             // Eyes in the dark, for things that are already hunting.
-            if e.mind == Mind::Hunting && near < 14.0 && e.kind != Kind::Stalker {
+            if e.mind == Mind::Hunting && near < 14.0 && !cloaked {
                 let blink = ((clock * 1.3 + e.phase * 7.0).sin()) > -0.8;
                 if blink {
                     screen.put(cx, cy, '¨', rgb(150, 0, 0));
@@ -220,13 +343,13 @@ fn world(screen: &mut Screen, game: &mut Game) {
         } else if e.stun > 0.0 {
             c = c.scale(0.6);
         }
-        let glyph = if e.kind == Kind::Warden {
+        let glyph = if e.g.boss {
             if (clock * 3.0).sin() > 0.0 { 'W' } else { 'M' }
         } else {
             spec.glyph
         };
         screen.set(cx, cy, glyph, c, bg);
-        if e.kind == Kind::Warden {
+        if e.g.boss {
             // A wider body, and a health bar overhead.
             screen.put(cx - 1, cy, '[', c);
             screen.put(cx + 1, cy, ']', c);
@@ -242,7 +365,7 @@ fn world(screen: &mut Screen, game: &mut Game) {
             }
         } else if !e.held.is_fists() {
             let side = if e.aim.x >= 0.0 { 1 } else { -1 };
-            let wspec = e.held.weapon.spec();
+            let wspec = e.held.spec();
             screen.put(
                 cx + side,
                 cy,
@@ -252,6 +375,13 @@ fn world(screen: &mut Screen, game: &mut Game) {
         }
         if e.alert > 0.0 {
             screen.put(cx, cy - 1, '!', BLOOD);
+        } else if e.g.rarity > Rarity::Common && !e.g.boss {
+            let mark = if e.g.rarity >= Rarity::Epic {
+                '◆'
+            } else {
+                '·'
+            };
+            screen.put(cx, cy - 1, mark, e.g.rarity.color());
         }
     }
 
@@ -284,11 +414,11 @@ fn world(screen: &mut Screen, game: &mut Game) {
     let p = &game.player;
     let (cx, cy) = at(p.pos);
     if p.alive {
-        let blink = p.iframes > 0.0 && (clock * 18.0).sin() > 0.0;
+        let blink = p.invulnerable() && (clock * 18.0).sin() > 0.0;
         let c = if blink { BLOOD } else { BONE };
         screen.put(cx, cy, '@', c);
         if !p.held.is_fists() {
-            let spec = p.held.weapon.spec();
+            let spec = p.held.spec();
             let hand = at(p.pos + p.aim * 0.6);
             if hand != (cx, cy) {
                 screen.put(hand.0, hand.1, spec.glyph, spec.color);
@@ -414,8 +544,8 @@ fn hud(screen: &mut Screen, game: &Game, muted: bool) {
     }
     x += 1;
     let held = game.player.held;
-    let spec = held.weapon.spec();
-    x = screen.text(x, 0, spec.name, spec.color) + 1;
+    let spec = held.spec();
+    x = screen.text(x, 0, &held.name(), held.name_color()) + 1;
     if !held.weapon.is_melee() {
         let max = spec.ammo.max(held.ammo);
         if max <= 12 {
@@ -536,7 +666,9 @@ mod tests {
         game.start_run();
         for phase in [Phase::Playing, Phase::Paused, Phase::Choosing, Phase::Dead] {
             game.phase = phase;
-            game.offer = game.perks.offer(&mut crate::rng::Rng::new(1), 3);
+            game.offer = game
+                .perks
+                .offer(&mut crate::rng::Rng::new(1), 3, game.depth);
             draw(&mut screen, &mut game, true);
         }
         screen.resize(20, 10);

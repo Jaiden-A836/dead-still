@@ -29,11 +29,14 @@ pub enum Sfx {
     Menu,
     Parry,
     EnemyShot,
+    Door,
+    Spikes,
+    Snare,
 }
 
 #[cfg(any(test, feature = "audio"))]
 impl Sfx {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 28] = [
         Self::Pistol,
         Self::Shotgun,
         Self::Rifle,
@@ -59,6 +62,9 @@ impl Sfx {
         Self::Menu,
         Self::Parry,
         Self::EnemyShot,
+        Self::Door,
+        Self::Spikes,
+        Self::Snare,
     ];
 
     /// Position of the effect in `ALL`.
