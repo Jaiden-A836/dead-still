@@ -128,14 +128,14 @@ pub fn perks(screen: &mut Screen, game: &Game) {
         return;
     }
     let card_w = ((w - 4) / n).min(26);
-    let card_h = 8;
+    let card_h = 9;
     let total = card_w * n;
     let left = (w - total) / 2;
     let top = (h - card_h) / 2;
     screen.fill(0, top - 4, w, card_h + 8, BLACK);
     screen.text_centered(top - 3, "Y O U   G O   D O W N", BLOOD);
     screen.text_centered(top - 2, "take something from the dark", ASH);
-    for (i, perk) in game.offer.iter().enumerate() {
+    for (i, card) in game.offer.iter().enumerate() {
         let x = left + i as i32 * card_w;
         let chosen = i == game.cursor;
         let edge = if chosen { BLOOD } else { DIM };
@@ -147,17 +147,17 @@ pub fn perks(screen: &mut Screen, game: &Game) {
             &format!("{}", i + 1),
             if chosen { BONE } else { ASH },
         );
-        screen.put(x + card_w - 4, top + 1, perk.icon(), perk.color());
-        screen.text(x + 3, top + 2, perk.name(), if chosen { BONE } else { ASH });
-        let level = game.perks.level(*perk);
-        let mut pips = String::new();
-        for l in 0..perk.max_level() {
-            pips.push(if l < level { '■' } else { '□' });
-        }
-        screen.text(x + 3, top + 3, &pips, perk.color());
-        for (k, line) in wrap(perk.blurb(), inner.max(8) as usize)
+        screen.put(x + card_w - 4, top + 1, card.icon(), card.color());
+        screen.text(
+            x + 3,
+            top + 2,
+            &card.name(),
+            if chosen { BONE } else { ASH },
+        );
+        screen.text(x + 3, top + 3, &card.tag(&game.perks), card.color());
+        for (k, line) in wrap(&card.blurb(), inner.max(8) as usize)
             .iter()
-            .take(3)
+            .take(4)
             .enumerate()
         {
             screen.text(x + 3, top + 4 + k as i32, line, rgb(170, 160, 155));
@@ -177,7 +177,7 @@ pub fn dead(screen: &mut Screen, game: &Game) {
     let (x, y) = ((w - pw) / 2, (h - ph) / 2);
     panel(screen, x, y, pw, ph, BLOOD);
     screen.text_centered(y + 2, "Y O U   W E N T   S T I L L", BLOOD);
-    screen.text_centered(y + 3, game.cause, ASH);
+    screen.text_centered(y + 3, &game.cause, ASH);
     let lines = [
         format!("depth  {}", game.depth),
         format!("kills  {}", game.kills),
