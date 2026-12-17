@@ -174,6 +174,25 @@ pub fn render(sfx: Sfx) -> Buf {
             b.noise(0.0, 0.18, 0.8, 0.35, 83);
             b.kick(0.0, 0.5);
         }
+        Sfx::Door => {
+            b.tone(
+                Tone::new(0.0, 0.35, 140.0, Wave::Saw, 0.3)
+                    .slide(230.0)
+                    .vibrato(1.5)
+                    .env(0.05, 0.2),
+            );
+            b.noise(0.0, 0.3, 0.3, 0.1, 89);
+            b.lowpass(0.4);
+        }
+        Sfx::Spikes => {
+            b.noise(0.0, 0.1, 0.9, 0.9, 91);
+            b.tone(Tone::new(0.0, 0.05, 1800.0, Wave::Pulse(0.2), 0.3).env(0.0, 0.2));
+        }
+        Sfx::Snare => {
+            b.noise(0.0, 0.08, 0.9, 1.0, 97);
+            b.tone(Tone::new(0.0, 0.03, 1200.0, Wave::Sine, 0.5).env(0.0, 0.3));
+            b.kick(0.0, 0.6);
+        }
     }
     b.master(0.9);
     b
