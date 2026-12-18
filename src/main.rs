@@ -124,7 +124,7 @@ fn run(session: &Session, audio: &mut Audio, seed: u64) -> Result<()> {
         for cue in game.sounds.drain(..) {
             audio.play(cue, game.time_scale);
         }
-        audio.music(game.music(), game.time_scale);
+        audio.music(game.music(), game.time_scale, game.mood());
 
         let (w, h) = crossterm::terminal::size()?;
         screen.resize(w, h);

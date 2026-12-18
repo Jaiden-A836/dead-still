@@ -13,7 +13,7 @@ mod sfx;
 #[cfg(feature = "audio")]
 mod synth;
 
-use crate::sound::{Cue, MusicCue};
+use crate::sound::{Cue, Mood, MusicCue};
 
 /// What the player hears.
 pub struct Audio {
@@ -59,13 +59,15 @@ impl Audio {
     }
 
     /// Crossfades to the music for `cue`, or to silence, and slows it with time.
-    pub fn music(&mut self, cue: Option<MusicCue>, time: f32) {
+    /// `mood` shifts the mix between its layers: calm and airy when quiet,
+    /// dense and pulsing when hunted or hurt.
+    pub fn music(&mut self, cue: Option<MusicCue>, time: f32, mood: Mood) {
         #[cfg(feature = "audio")]
         if let Some(backend) = &mut self.backend {
-            backend.music(cue, time);
+            backend.music(cue, time, mood);
         }
         #[cfg(not(feature = "audio"))]
-        let _ = (cue, time);
+        let _ = (cue, time, mood);
     }
 
     /// Flips mute and returns the new state.

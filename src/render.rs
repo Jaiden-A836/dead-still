@@ -28,6 +28,7 @@ pub fn draw(screen: &mut Screen, game: &mut Game, muted: bool) {
         );
         return;
     }
+    game.screen = (w, h);
     game.view = (w / TILE_COLS, (h - HUD_TOP - HUD_BOTTOM) / TILE_ROWS);
     match game.phase {
         Phase::Title => {
@@ -49,10 +50,10 @@ pub fn draw(screen: &mut Screen, game: &mut Game, muted: bool) {
 
 /// Screen cell for a world position: each tile is a block of cells, so the
 /// fraction picks the cell inside it.
-fn cell(origin: (i32, i32), shake: (i32, i32), pos: Vec2) -> (i32, i32) {
+fn cell(corner: (f32, f32), shake: (i32, i32), pos: Vec2) -> (i32, i32) {
     (
-        ((pos.x - origin.0 as f32) * TILE_COLS as f32).floor() as i32 + shake.0,
-        ((pos.y - origin.1 as f32) * TILE_ROWS as f32).floor() as i32 + HUD_TOP + shake.1,
+        ((pos.x - corner.0) * TILE_COLS as f32).floor() as i32 + shake.0,
+        ((pos.y - corner.1) * TILE_ROWS as f32).floor() as i32 + HUD_TOP + shake.1,
     )
 }
 
@@ -96,12 +97,15 @@ fn deco_cell(deco: Deco, dx: i32, dy: i32, at: (i32, i32), clock: f32) -> Option
 /// Draws the floor and everything on it.
 fn world(screen: &mut Screen, game: &mut Game) {
     let origin = game.camera_origin();
-    let shake = game.fx.shake_offset();
+    let shift = game.camera_shift();
+    let corner = game.camera_corner();
+    let shake_only = game.fx.shake_offset();
+    let shake = (shake_only.0 + shift.0, shake_only.1 + shift.1);
     let (vw, vh) = game.view;
     let theme = game.theme.clone();
     let clock = game.clock;
-    for sy in 0..vh {
-        for sx in 0..vw {
+    for sy in 0..=vh {
+        for sx in 0..=vw {
             let (x, y) = (origin.0 + sx, origin.1 + sy);
             let col = sx * TILE_COLS + shake.0;
             let row = sy * TILE_ROWS + HUD_TOP + shake.1;
@@ -245,7 +249,7 @@ fn world(screen: &mut Screen, game: &mut Game) {
             }
         }
     }
-    let at = |pos: Vec2| cell(origin, shake, pos);
+    let at = |pos: Vec2| cell(corner, shake_only, pos);
     let level_at = |pos: Vec2| {
         let (tx, ty) = pos.tile();
         game.light.level(tx, ty)
@@ -268,6 +272,20 @@ fn world(screen: &mut Screen, game: &mut Game) {
             screen.put(cx, cy - 1, '·', p.held.rarity.color());
         }
         screen.put(cx, cy, spec.glyph, c.scale(l.clamp(0.4, 1.0)));
+    }
+
+    for s in &game.supplies {
+        if level_at(s.pos) < 0.1 {
+            continue;
+        }
+        let (cx, cy) = at(s.pos);
+        let bob = (game.clock * 5.0 + s.pos.y).sin() > 0.0;
+        let c = if bob {
+            s.kind.color()
+        } else {
+            s.kind.color().scale(0.7)
+        };
+        screen.put(cx, cy, s.kind.glyph(), c);
     }
 
     // Wind-up warnings: aim lines and charge paths, drawn under the bodies.
@@ -415,8 +433,12 @@ fn world(screen: &mut Screen, game: &mut Game) {
     let (cx, cy) = at(p.pos);
     if p.alive {
         let blink = p.invulnerable() && (clock * 18.0).sin() > 0.0;
-        let c = if blink { BLOOD } else { BONE };
-        screen.put(cx, cy, '@', c);
+        let c = if blink { BLOOD } else { rgb(255, 255, 255) };
+        // A bright body on a teal patch, so the player stands out from
+        // every floor and enemy color.
+        screen.set(cx, cy, '@', c, rgb(20, 110, 130));
+        screen.put(cx - 1, cy, '‹', rgb(60, 200, 220));
+        screen.put(cx + 1, cy, '›', rgb(60, 200, 220));
         if !p.held.is_fists() {
             let spec = p.held.spec();
             let hand = at(p.pos + p.aim * 0.6);

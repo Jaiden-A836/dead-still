@@ -21,7 +21,7 @@ use crate::save::Record;
 use crate::sound::{Cue, MusicCue, Sfx};
 use crate::term::input::{Action, Controls};
 
-use actors::{Beam, Bullet, Enemy, Kind, Pickup, Player, Thrown};
+use actors::{Beam, Bullet, Enemy, Kind, Pickup, Player, SupplyDrop, Thrown};
 use fx::Fx;
 use light::{LightMap, Source};
 use map::Map;
@@ -67,6 +67,7 @@ pub struct Game {
     pub bullets: Vec<Bullet>,
     pub thrown: Vec<Thrown>,
     pub pickups: Vec<Pickup>,
+    pub supplies: Vec<SupplyDrop>,
     pub beams: Vec<Beam>,
     pub fx: Fx,
     pub perks: Perks,
@@ -83,8 +84,12 @@ pub struct Game {
     pub sounds: Vec<Cue>,
     pub clock: f32,
     pub camera: Vec2,
+    player_prev: Vec2,
+    cam_vel: Vec2,
     /// Map columns and rows that fit on screen.
     pub view: (i32, i32),
+    /// Screen size in cells.
+    pub screen: (i32, i32),
     flow: Vec<u16>,
     flow_from: (i32, i32),
     pub hatch_open: bool,
@@ -119,6 +124,8 @@ impl Game {
             rng,
             depth: 0,
             camera: player.pos,
+            player_prev: player.pos,
+            cam_vel: Vec2::ZERO,
             map,
             theme,
             light,
@@ -127,6 +134,7 @@ impl Game {
             bullets: Vec::new(),
             thrown: Vec::new(),
             pickups: Vec::new(),
+            supplies: Vec::new(),
             beams: Vec::new(),
             fx: Fx::new(seed ^ 0xF00D),
             perks: Perks::default(),
@@ -142,6 +150,7 @@ impl Game {
             sounds: Vec::new(),
             clock: 0.0,
             view: (40, 20),
+            screen: (160, 42),
             flow: Vec::new(),
             flow_from: (-1, -1),
             hatch_open: false,
@@ -160,6 +169,46 @@ impl Game {
             quit: false,
             empty_nag: 0.0,
         }
+    }
+
+    /// What the music should follow.
+    pub fn mood(&self) -> crate::sound::Mood {
+        if self.phase == Phase::Title {
+            return crate::sound::Mood::default();
+        }
+        let p = &self.player;
+        let frac = p.hp as f32 / p.max_hp.max(1) as f32;
+        let low_hp = if !p.alive {
+            0.0
+        } else if p.hp <= 1 {
+            1.0
+        } else {
+            ((0.67 - frac) * 3.0).clamp(0.0, 0.6)
+        };
+        crate::sound::Mood {
+            tension: self.tension(),
+            low_hp,
+            hit: self.fx.hurt.clamp(0.0, 1.0),
+            action: if p.effort > 0.0 || self.combo >= 2 {
+                1.0
+            } else {
+                0.0
+            },
+        }
+    }
+
+    /// How threatened the player is, `0.0..=1.0`, for the music to follow.
+    fn tension(&self) -> f32 {
+        if self.phase != Phase::Playing || !self.player.alive {
+            return 0.0;
+        }
+        let near = self
+            .enemies
+            .iter()
+            .filter(|e| e.mind == actors::Mind::Hunting && e.pos.distance(self.player.pos) < 14.0)
+            .count();
+        let boss = self.enemies.iter().any(|e| e.g.boss);
+        (near as f32 * 0.22 + if boss { 0.5 } else { 0.0 }).min(1.0)
     }
 
     /// The music that fits the current screen.
@@ -228,6 +277,7 @@ impl Game {
         self.bullets.clear();
         self.thrown.clear();
         self.pickups.clear();
+        self.supplies.clear();
         self.beams.clear();
         self.fx.clear();
         self.player.pos = Vec2::center_of(self.map.spawn);
@@ -236,6 +286,8 @@ impl Game {
         self.player.hp = (self.player.hp + 1).min(self.player.max_hp).max(1);
         self.player.alive = true;
         self.camera = self.player.pos;
+        self.player_prev = self.player.pos;
+        self.cam_vel = Vec2::ZERO;
         self.hatch_open = false;
         self.breed_timer = 0.0;
         self.breed_waves = 0;
@@ -281,7 +333,8 @@ impl Game {
             far_rooms
         };
         let boss = self.depth.is_multiple_of(5);
-        let mut budget = 3.5 + self.depth as f32 * 1.7;
+        let d = self.depth as f32;
+        let mut budget = 2.6 + d * 0.9 + d * d * 0.04;
         if boss {
             budget *= 0.4;
             let room = rooms_for_enemies[rooms_for_enemies.len() - 1];
@@ -296,7 +349,7 @@ impl Game {
                 0.0,
             ));
         }
-        let floor_luck = (self.floor_rarity.power() - 1.0) * 0.4;
+        let floor_luck = (self.floor_rarity.power() - 1.0) * 0.12;
         budget *= self.floor_rarity.power().powf(0.6);
         let mut guard = 0;
         while budget >= 1.0 && guard < 300 {
@@ -321,7 +374,21 @@ impl Game {
                     ));
                 }
             }
-            budget -= g.cost;
+            budget -= g.cost * (1.0 + 0.4 * (g.pack as f32 - 1.0));
+        }
+        for _ in 0..1 + frng.range(0, 3) {
+            let Some(&room) = frng.pick(&rooms) else {
+                break;
+            };
+            if let Some(tile) = self.map.room_floor(frng, room) {
+                let kind = *frng
+                    .pick(&actors::Supply::ALL)
+                    .unwrap_or(&actors::Supply::Medkit);
+                self.supplies.push(SupplyDrop {
+                    pos: Vec2::center_of(tile),
+                    kind,
+                });
+            }
         }
         let weapons = 2 + frng.range(0, 3) + self.floor_rarity.tier() as i32 / 2;
         let luck = floor_luck + self.perks.luck();
@@ -476,6 +543,7 @@ impl Game {
         self.update_beams(wdt);
         self.update_traps(wdt);
         self.update_doors();
+        self.collect_supplies();
         self.sweep_dead();
         for pk in &mut self.pickups {
             pk.age += dt;
@@ -488,8 +556,20 @@ impl Game {
         }
         self.update_floor(wdt, dt);
         self.cast_light();
-        self.camera.x = approach(self.camera.x, self.player.pos.x, 10.0, dt);
-        self.camera.y = approach(self.camera.y, self.player.pos.y, 10.0, dt);
+        // Lead the player by the lag of the smoothing, so at a steady pace the
+        // camera sits right on them and they never wobble between cells.
+        let seen = (self.player.pos - self.player_prev) * (1.0 / dt.max(0.001));
+        self.player_prev = self.player.pos;
+        self.cam_vel = self.cam_vel + (seen - self.cam_vel) * (1.0 - (-dt * 18.0).exp());
+        let lead = self.cam_vel * (1.0 / 12.0);
+        let lead = if lead.length() > 1.0 {
+            lead.normalized()
+        } else {
+            lead
+        };
+        let target = self.player.pos + lead;
+        self.camera.x = approach(self.camera.x, target.x, 12.0, dt);
+        self.camera.y = approach(self.camera.y, target.y, 12.0, dt);
 
         if !self.player.alive {
             self.death_timer -= dt;
@@ -570,10 +650,10 @@ impl Game {
         let mut acting = false;
         // Aim: the mouse if it is in use, else the aim keys, else movement.
         if let Some((col, row)) = c.mouse {
-            let (cx, cy) = self.camera_origin();
+            let (cx, cy) = self.camera_corner();
             let world = Vec2::new(
-                cx as f32 + (f32::from(col) + 0.5) / TILE_COLS as f32,
-                cy as f32 + (f32::from(row) - HUD_TOP as f32 + 0.5) / TILE_ROWS as f32,
+                cx + (f32::from(col) + 0.5) / TILE_COLS as f32,
+                cy + (f32::from(row) - HUD_TOP as f32 + 0.5) / TILE_ROWS as f32,
             );
             let d = world - self.player.pos;
             if d.length() > 0.2 {
@@ -693,19 +773,30 @@ impl Game {
         self.record.save();
     }
 
-    /// The map tile at the top-left of the screen, shake included.
-    pub fn camera_origin(&self) -> (i32, i32) {
-        let (vw, vh) = self.view;
-        let fit = |center: f32, view: i32, size: i32| -> i32 {
-            if size <= view {
-                -(view - size) / 2
-            } else {
-                ((center - view as f32 / 2.0).round() as i32).clamp(0, size - view)
-            }
-        };
+    /// The world position of the screen's top-left corner, in tiles, with the
+    /// camera exactly in the middle of the map area.
+    pub fn camera_corner(&self) -> (f32, f32) {
+        let (w, h) = self.screen;
+        let rows = (h - HUD_TOP - HUD_BOTTOM) as f32;
         (
-            fit(self.camera.x, vw, self.map.width),
-            fit(self.camera.y, vh, self.map.height),
+            self.camera.x - (w as f32 / 2.0) / TILE_COLS as f32,
+            self.camera.y - (rows / 2.0) / TILE_ROWS as f32,
+        )
+    }
+
+    /// The map tile under the top-left of the screen.
+    pub fn camera_origin(&self) -> (i32, i32) {
+        let (x, y) = self.camera_corner();
+        (x.floor() as i32, y.floor() as i32)
+    }
+
+    /// How many cells the tile grid is shifted left and up, so the camera
+    /// scrolls smoothly between whole tiles.
+    pub fn camera_shift(&self) -> (i32, i32) {
+        let (x, y) = self.camera_corner();
+        (
+            -((x - x.floor()) * TILE_COLS as f32).round() as i32,
+            -((y - y.floor()) * TILE_ROWS as f32).round() as i32,
         )
     }
 
@@ -874,6 +965,142 @@ mod tests {
             game.update(&moving, 0.016);
         }
         assert!(game.time_scale > 0.9);
+    }
+
+    #[test]
+    fn a_dash_makes_the_player_untouchable() {
+        let mut game = Game::new(3, Record::default());
+        game.start_run();
+        let hp = game.player.hp;
+        game.player.dash_ghost = 0.3;
+        game.hurt_player(1, Vec2::ZERO, "test");
+        assert_eq!(game.player.hp, hp);
+        game.player.dash_ghost = 0.0;
+        game.hurt_player(1, Vec2::ZERO, "test");
+        assert!(game.player.hp < hp || game.perks.dodge() > 0.0);
+    }
+
+    #[test]
+    fn floors_are_populated_sanely_at_every_depth() {
+        let (mut total, mut rare) = (0, 0);
+        for seed in 0..6 {
+            let mut game = Game::new(seed, Record::default());
+            game.start_run();
+            for depth in 1..=20 {
+                game.depth = depth - 1;
+                game.descend();
+                let n = game.enemies.len();
+                assert!((2..=70).contains(&n), "depth {depth}: {n}");
+                assert!(game.pickups.len() >= 2);
+                total += n;
+                rare += game
+                    .enemies
+                    .iter()
+                    .filter(|e| e.g.rarity >= rarity::Rarity::Epic)
+                    .count();
+            }
+        }
+        let share = rare as f32 / total as f32;
+        eprintln!("epic+ share {share:.3} of {total}");
+        assert!(share < 0.2, "epic+ share {share}");
+    }
+
+    /// A scripted player that chases the nearest enemy, swings or shoots and
+    /// dashes, to see the new combat systems run end to end.
+    #[test]
+    fn a_bot_can_fight_through_floors() {
+        let mut totals = (0u32, 0u32, 0usize, 0u32);
+        for seed in 0..4 {
+            let mut game = Game::new(seed, Record::default());
+            let mut c = Controls {
+                actions: vec![Action::Confirm],
+                ..Controls::default()
+            };
+            game.update(&c, 0.016);
+            let mut max_depth = 0;
+            for frame in 0..30_000 {
+                c.actions.clear();
+                if let Some(e) = game.enemies.iter().min_by(|a, b| {
+                    a.pos
+                        .distance(game.player.pos)
+                        .total_cmp(&b.pos.distance(game.player.pos))
+                }) {
+                    let to = (e.pos - game.player.pos).normalized();
+                    c.movement = if e.pos.distance(game.player.pos) > 1.4 {
+                        to
+                    } else {
+                        Vec2::ZERO
+                    };
+                    c.aim_keys = to;
+                    c.mouse_fire = true;
+                    if frame % 40 == 0 {
+                        c.actions.push(Action::Dash);
+                    }
+                } else {
+                    c.movement = Vec2::from_angle(frame as f32 * 0.01);
+                    c.mouse_fire = false;
+                }
+                c.actions.push(Action::Pickup);
+                if game.phase == Phase::Choosing {
+                    c.actions.push(Action::Confirm);
+                }
+                if game.phase == Phase::Dead {
+                    totals.1 += 1;
+                    c.actions.push(Action::Restart);
+                }
+                game.update(&c, 0.016);
+                game.sounds.clear();
+                max_depth = max_depth.max(game.depth);
+                for e in &game.enemies {
+                    assert!(e.pos.x.is_finite() && e.pos.y.is_finite());
+                }
+            }
+            totals.0 += game.kills;
+            totals.2 += game.supplies.len();
+            totals.3 = totals.3.max(max_depth);
+        }
+        eprintln!(
+            "bot: kills {} deaths {} supplies left {} best depth {}",
+            totals.0, totals.1, totals.2, totals.3
+        );
+        assert!(totals.0 > 0, "the bot never killed anything");
+    }
+
+    #[test]
+    fn the_player_holds_one_screen_cell_while_running() {
+        let mut game = Game::new(8, Record::default());
+        game.start_run();
+        game.enemies.clear();
+        let (_, ty) = game.player.pos.tile();
+        for x in 1..game.map.width - 1 {
+            for y in ty - 1..=ty + 1 {
+                game.map.set(x, y, super::map::Tile::Floor);
+            }
+        }
+        game.player.pos.x = 3.5;
+        game.camera.x = 3.5;
+        let run = Controls {
+            movement: Vec2::new(1.0, 0.0),
+            ..Controls::default()
+        };
+        let mut cells = Vec::new();
+        for frame in 0..90 {
+            let before = game.player.pos.x;
+            game.update(&run, 0.016);
+            if frame > 50 && game.player.pos.x > before {
+                let (cx, cy) = game.camera_corner();
+                cells.push((
+                    ((game.player.pos.x - cx) * TILE_COLS as f32).floor() as i32,
+                    ((game.player.pos.y - cy) * TILE_ROWS as f32).floor() as i32,
+                ));
+            }
+        }
+        assert!(cells.len() > 10, "the player never ran");
+        let (min, max) = (
+            cells.iter().map(|c| c.0).min(),
+            cells.iter().map(|c| c.0).max(),
+        );
+        assert!(max.unwrap() - min.unwrap() <= 1, "{min:?}..{max:?}");
     }
 
     #[test]

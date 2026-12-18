@@ -112,3 +112,17 @@ mod tests {
         }
     }
 }
+
+/// What is happening to the player, which the music follows. Every value is
+/// `0.0..=1.0`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Mood {
+    /// How many enemies hunt close by.
+    pub tension: f32,
+    /// How near death the player is.
+    pub low_hp: f32,
+    /// A fresh hit, fading out.
+    pub hit: f32,
+    /// Fighting or running right now.
+    pub action: f32,
+}
