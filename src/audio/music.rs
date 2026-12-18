@@ -7,7 +7,25 @@ use crate::sound::MusicCue;
 /// Semitone steps of the phrygian mode, the bleakest of the church modes.
 const SCALE: [f32; 7] = [0.0, 1.0, 3.0, 5.0, 7.0, 8.0, 10.0];
 
+/// The stems of one floor's music, which the backend mixes live.
+/// Order: drone, heartbeat, bells, wind, tension.
+pub const LAYERS: usize = 5;
+
+/// All stems summed, for tests.
+#[cfg(test)]
 pub fn render(cue: MusicCue) -> Buf {
+    let mut layers = render_layers(cue);
+    let mut mix = layers.remove(0);
+    for l in &layers {
+        for (m, s) in mix.samples.iter_mut().zip(&l.samples) {
+            *m += s;
+        }
+    }
+    mix
+}
+
+/// Renders each stem separately, all the same length and scaled together.
+pub fn render_layers(cue: MusicCue) -> Vec<Buf> {
     let mut rng = Noise::new((cue.seed as u32) ^ (cue.seed >> 32) as u32 ^ 0x9e37);
     let mut roll = move || (rng.next() + 1.0) * 0.5;
     let depth = cue.depth as f32;
@@ -19,7 +37,7 @@ pub fn render(cue: MusicCue) -> Buf {
     let mut b = Buf::looping(len);
 
     // Drone: root and a rotting fifth, long and slow.
-    for (note, vol) in [(root, 0.22), (root + 7.0, 0.12), (root - 12.0, 0.25)] {
+    for (note, vol) in [(root, 0.15), (root + 7.0, 0.08), (root - 12.0, 0.17)] {
         b.tone(
             Tone::new(0.0, len, midi(note), Wave::Saw, vol)
                 .env(len * 0.25, len * 0.25)
@@ -96,16 +114,57 @@ pub fn render(cue: MusicCue) -> Buf {
         );
     }
 
-    for (i, s) in b.samples.iter_mut().enumerate() {
-        *s += pulse.samples[i] + bells.samples[i] + wind.samples[i] * 0.8;
+    for s in &mut wind.samples {
+        *s *= 0.8;
     }
-    b.master(0.75);
-    b
+
+    // Tension: a sour cluster and a quickened pulse, only heard when hunted.
+    let mut tense = Buf::looping(len);
+    for (note, vol) in [(root + 1.0, 0.1), (root + 6.0, 0.08), (root + 13.0, 0.07)] {
+        tense.tone(
+            Tone::new(0.0, len, midi(note), Wave::Saw, vol)
+                .env(len * 0.2, len * 0.2)
+                .vibrato(0.3),
+        );
+    }
+    tense.lowpass(0.12);
+    for i in 0..(bars as usize * 8) {
+        let at = i as f32 * beat * 0.5;
+        tense.tone(
+            Tone::new(at, 0.06, 70.0, Wave::Sine, 0.5)
+                .slide(42.0)
+                .env(0.003, 0.08),
+        );
+    }
+
+    // One shared gain keeps the stems in proportion to each other.
+    let mut layers = vec![b, pulse, bells, wind, tense];
+    let mut peak = 0.0f32;
+    for i in 0..layers[0].samples.len() {
+        let sum: f32 = layers.iter().map(|l| l.samples[i]).sum();
+        peak = peak.max(sum.abs());
+    }
+    let gain = if peak > 0.0 { 0.75 / peak } else { 1.0 };
+    for l in &mut layers {
+        for s in &mut l.samples {
+            *s = (*s * gain * 1.2).tanh() / 1.2_f32.tanh();
+        }
+    }
+    layers
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stems_line_up_and_the_tension_bed_has_sound() {
+        let layers = render_layers(MusicCue { seed: 9, depth: 5 });
+        assert_eq!(layers.len(), LAYERS);
+        let n = layers[0].samples.len();
+        assert!(layers.iter().all(|l| l.samples.len() == n));
+        assert!(layers[LAYERS - 1].samples.iter().any(|s| s.abs() > 0.01));
+    }
 
     #[test]
     fn music_is_audible_and_differs_by_seed() {

@@ -14,10 +14,8 @@ use kira::{
 
 use super::music;
 use super::synth::{Buf, RATE};
-use crate::sound::{Cue, MusicCue, Sfx};
+use crate::sound::{Cue, Mood, MusicCue, Sfx};
 
-/// Level the music sits at under the effects.
-const MUSIC_DB: f32 = -9.0;
 /// The same effect is not restarted more often than this.
 const SFX_GAP: Duration = Duration::from_millis(40);
 /// How long music takes to cross over.
@@ -28,13 +26,17 @@ pub struct Backend {
     sfx: Vec<Arc<[Frame]>>,
     last_played: Vec<Option<Instant>>,
     requests: Sender<MusicCue>,
-    rendered: Receiver<(MusicCue, Arc<[Frame]>)>,
+    rendered: Receiver<(MusicCue, Vec<Arc<[Frame]>>)>,
     wanted: Option<MusicCue>,
-    ready: Option<(MusicCue, Arc<[Frame]>)>,
-    playing: Option<(MusicCue, StaticSoundHandle)>,
+    ready: Option<(MusicCue, Vec<Arc<[Frame]>>)>,
+    playing: Option<(MusicCue, Vec<StaticSoundHandle>)>,
     requested: Option<MusicCue>,
     rate: f32,
     jitter: u32,
+    mix: Mood,
+    mood_at: Instant,
+    breath: f32,
+    layer_db: [f32; music::LAYERS],
 }
 
 impl Backend {
@@ -56,7 +58,8 @@ impl Backend {
                     while let Ok(newer) = wanted_rx.try_recv() {
                         cue = newer;
                     }
-                    if send.send((cue, frames(&music::render(cue)))).is_err() {
+                    let layers = music::render_layers(cue).iter().map(frames).collect();
+                    if send.send((cue, layers)).is_err() {
                         return;
                     }
                 }
@@ -74,6 +77,10 @@ impl Backend {
             requested: None,
             rate: 1.0,
             jitter: 1,
+            mix: Mood::default(),
+            mood_at: Instant::now(),
+            breath: 0.0,
+            layer_db: [-17.0, -27.0, -19.0, -22.0, -42.0],
         })
     }
 
@@ -104,7 +111,7 @@ impl Backend {
         let _ = self.manager.play(data);
     }
 
-    pub fn music(&mut self, cue: Option<MusicCue>, time: f32) {
+    pub fn music(&mut self, cue: Option<MusicCue>, time: f32, mood: Mood) {
         if self.wanted != cue {
             self.wanted = cue;
             if let Some(cue) = cue
@@ -118,12 +125,15 @@ impl Backend {
         while let Ok(done) = self.rendered.try_recv() {
             self.ready = Some(done);
         }
+        self.steer_music(mood);
         self.sync_music();
         let rate = 0.6 + 0.4 * time.clamp(0.0, 1.0).sqrt();
         if (rate - self.rate).abs() > 0.01 {
             self.rate = rate;
-            if let Some((_, handle)) = &mut self.playing {
-                handle.set_playback_rate(PlaybackRate(f64::from(rate)), tween(120));
+            if let Some((_, handles)) = &mut self.playing {
+                for handle in handles {
+                    handle.set_playback_rate(PlaybackRate(f64::from(rate)), tween(120));
+                }
             }
         }
     }
@@ -137,14 +147,55 @@ impl Backend {
         self.manager.main_track().set_volume(level, tween(80));
     }
 
+    /// Moves each music layer to suit the player's situation. The inputs are
+    /// smoothed (quick to rise, slow to fall) so the mix drifts instead of
+    /// jumping, and no layer ever cuts out.
+    fn steer_music(&mut self, mood: Mood) {
+        let now = Instant::now();
+        let dt = (now - self.mood_at).as_secs_f32().clamp(0.0, 0.2);
+        self.mood_at = now;
+        let follow = |cur: &mut f32, target: f32, rise: f32, fall: f32| {
+            let rate = if target > *cur { rise } else { fall };
+            *cur += (target - *cur) * (1.0 - (-dt * rate).exp());
+        };
+        follow(&mut self.mix.tension, mood.tension, 0.8, 0.25);
+        follow(&mut self.mix.low_hp, mood.low_hp, 1.2, 0.3);
+        follow(&mut self.mix.hit, mood.hit, 6.0, 1.5);
+        follow(&mut self.mix.action, mood.action, 1.5, 0.35);
+        self.breath += dt;
+        let m = self.mix;
+        // A slow swell and ebb so even a calm floor keeps moving.
+        let swell = (self.breath * std::f32::consts::TAU / 53.0).sin() * 1.6
+            + (self.breath * std::f32::consts::TAU / 89.0).sin() * 1.0;
+        let energy = (m.tension + m.action * 0.4).min(1.0);
+        let levels: [f32; music::LAYERS] = [
+            // drone: always there, a little fuller under threat
+            -17.0 + swell + 3.0 * m.tension + 2.0 * m.low_hp,
+            // heartbeat: grows with danger and dominates at the last heart
+            (-27.0 + 10.0 * m.tension + 13.0 * m.low_hp + 5.0 * m.hit).min(-8.0),
+            // bells: the calm layer, ducked by combat and fear
+            -19.0 + swell - 15.0 * energy - 9.0 * m.low_hp,
+            // wind: air in quiet moments
+            -22.0 + swell - 10.0 * energy,
+            // tension bed: nearly gone until something hunts the player
+            (-42.0 + 31.0 * m.tension + 5.0 * m.hit + 4.0 * m.action + 6.0 * m.low_hp).min(-9.0),
+        ];
+        for (i, db) in levels.into_iter().enumerate() {
+            if (db - self.layer_db[i]).abs() > 0.25 {
+                self.layer_db[i] = db;
+                if let Some((_, handles)) = &mut self.playing {
+                    handles[i].set_volume(Decibels(db), tween(180));
+                }
+            }
+        }
+    }
+
     fn sync_music(&mut self) {
         if self.playing.as_ref().map(|(c, _)| *c) == self.wanted {
             return;
         }
         let Some(wanted) = self.wanted else {
-            if let Some((_, mut handle)) = self.playing.take() {
-                handle.stop(tween(FADE.as_millis() as u64));
-            }
+            self.stop_music();
             return;
         };
         let Some((cue, frames)) = &self.ready else {
@@ -153,21 +204,33 @@ impl Backend {
         if *cue != wanted {
             return;
         }
-        if let Some((_, mut handle)) = self.playing.take() {
-            handle.stop(tween(FADE.as_millis() as u64));
+        let layers = frames.clone();
+        self.stop_music();
+        let mut handles = Vec::new();
+        for (i, layer) in layers.iter().enumerate() {
+            let data = StaticSoundData {
+                sample_rate: RATE,
+                frames: layer.clone(),
+                settings: StaticSoundSettings::new()
+                    .volume(Decibels(self.layer_db[i]))
+                    .playback_rate(PlaybackRate(f64::from(self.rate)))
+                    .fade_in_tween(Some(tween(FADE.as_millis() as u64))),
+                slice: None,
+            }
+            .loop_region(Region::default());
+            match self.manager.play(data) {
+                Ok(handle) => handles.push(handle),
+                Err(_) => return,
+            }
         }
-        let data = StaticSoundData {
-            sample_rate: RATE,
-            frames: frames.clone(),
-            settings: StaticSoundSettings::new()
-                .volume(Decibels(MUSIC_DB))
-                .playback_rate(PlaybackRate(f64::from(self.rate)))
-                .fade_in_tween(Some(tween(FADE.as_millis() as u64))),
-            slice: None,
-        }
-        .loop_region(Region::default());
-        if let Ok(handle) = self.manager.play(data) {
-            self.playing = Some((wanted, handle));
+        self.playing = Some((wanted, handles));
+    }
+
+    fn stop_music(&mut self) {
+        if let Some((_, handles)) = self.playing.take() {
+            for mut handle in handles {
+                handle.stop(tween(FADE.as_millis() as u64));
+            }
         }
     }
 }

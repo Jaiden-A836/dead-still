@@ -8,6 +8,7 @@ pub fn volume_db(sfx: Sfx) -> f32 {
     match sfx {
         Sfx::Heartbeat => -4.0,
         Sfx::Menu | Sfx::Pickup => -10.0,
+        Sfx::Door => -16.0,
         Sfx::Rifle | Sfx::EnemyShot => -8.0,
         Sfx::Scream => -7.0,
         _ => -5.0,
@@ -175,14 +176,15 @@ pub fn render(sfx: Sfx) -> Buf {
             b.kick(0.0, 0.5);
         }
         Sfx::Door => {
+            // A soft wooden knock and a short, low scrape.
             b.tone(
-                Tone::new(0.0, 0.35, 140.0, Wave::Saw, 0.3)
-                    .slide(230.0)
-                    .vibrato(1.5)
-                    .env(0.05, 0.2),
+                Tone::new(0.0, 0.08, 95.0, Wave::Sine, 0.5)
+                    .slide(60.0)
+                    .env(0.003, 0.12),
             );
-            b.noise(0.0, 0.3, 0.3, 0.1, 89);
-            b.lowpass(0.4);
+            b.noise(0.0, 0.07, 0.25, 0.1, 89);
+            b.noise(0.05, 0.14, 0.12, 0.08, 90);
+            b.lowpass(0.25);
         }
         Sfx::Spikes => {
             b.noise(0.0, 0.1, 0.9, 0.9, 91);
