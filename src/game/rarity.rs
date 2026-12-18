@@ -18,14 +18,14 @@ impl Rarity {
     /// Rolls a rarity. Deeper floors and luck push it up; one roll in ten
     /// (a little more on deep floors) comes up cursed.
     pub fn roll(rng: &mut Rng, depth: u32, luck: f32) -> Self {
-        let boost = (depth as f32 * 0.012).min(0.15) + luck;
-        if rng.chance((0.07 + depth as f32 * 0.002).min(0.12)) {
+        let boost = (depth as f32 * 0.012).min(0.15) + luck.min(0.2);
+        if rng.chance((0.04 + depth as f32 * 0.002).min(0.08)) {
             return Self::Cursed;
         }
         let r = rng.f32() - boost;
         if r < 0.012 {
             Self::Legendary
-        } else if r < 0.06 {
+        } else if r < 0.045 {
             Self::Epic
         } else if r < 0.22 {
             Self::Rare

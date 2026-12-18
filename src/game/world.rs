@@ -5,10 +5,55 @@ use crate::math::Vec2;
 use crate::sound::Sfx;
 
 use super::Game;
+use super::actors::Supply;
 use super::combat::How;
 use super::map::{Spike, Tile};
 
 impl Game {
+    /// Uses any supply the player walks over, unless it would be wasted.
+    pub(super) fn collect_supplies(&mut self) {
+        if !self.player.alive {
+            return;
+        }
+        let pos = self.player.pos;
+        let mut i = 0;
+        while i < self.supplies.len() {
+            let s = &self.supplies[i];
+            if s.pos.distance(pos) > 0.7 {
+                i += 1;
+                continue;
+            }
+            let kind = s.kind;
+            let spec = self.player.held.spec();
+            let used = match kind {
+                Supply::Medkit if self.player.hp < self.player.max_hp => {
+                    self.player.hp += 1;
+                    true
+                }
+                Supply::AmmoBox
+                    if !self.player.held.weapon.is_melee() && self.player.held.ammo < spec.ammo =>
+                {
+                    let add = (spec.ammo / 2).max(2);
+                    self.player.held.ammo = (self.player.held.ammo + add).min(spec.ammo);
+                    true
+                }
+                Supply::Stim => {
+                    self.player.dash_cooldown = 0.0;
+                    self.player.dash_ghost = self.player.dash_ghost.max(2.0);
+                    true
+                }
+                _ => false,
+            };
+            if used {
+                self.supplies.swap_remove(i);
+                self.fx.floater(pos, kind.name(), kind.color());
+                self.cue(Sfx::Pickup);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
     /// Opens any shut door that the player or an enemy has come up to.
     pub(super) fn update_doors(&mut self) {
         if self.map.doors.is_empty() {

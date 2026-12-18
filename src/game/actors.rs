@@ -384,3 +384,45 @@ pub struct Beam {
     pub life: f32,
     pub max: f32,
 }
+
+/// A one-use item picked up by walking over it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Supply {
+    Medkit,
+    AmmoBox,
+    Stim,
+}
+
+impl Supply {
+    pub const ALL: [Self; 3] = [Self::Medkit, Self::AmmoBox, Self::Stim];
+
+    pub const fn glyph(self) -> char {
+        match self {
+            Self::Medkit => '+',
+            Self::AmmoBox => '▪',
+            Self::Stim => '¡',
+        }
+    }
+
+    pub const fn color(self) -> Rgb {
+        match self {
+            Self::Medkit => BLOOD,
+            Self::AmmoBox => rgb(255, 210, 120),
+            Self::Stim => rgb(120, 220, 200),
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Medkit => "medkit",
+            Self::AmmoBox => "ammo box",
+            Self::Stim => "stim",
+        }
+    }
+}
+
+/// A supply lying on the floor.
+pub struct SupplyDrop {
+    pub pos: Vec2,
+    pub kind: Supply,
+}

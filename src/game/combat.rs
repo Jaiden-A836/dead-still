@@ -595,6 +595,16 @@ impl Game {
                 age: 0.0,
             });
         }
+        if self.rng.chance(0.1 + 0.05 * tier) {
+            let kind = *self
+                .rng
+                .pick(&super::actors::Supply::ALL)
+                .unwrap_or(&super::actors::Supply::Medkit);
+            self.supplies.push(super::actors::SupplyDrop {
+                pos: pos + Vec2::new(0.3, 0.0),
+                kind,
+            });
+        }
         if g.has(Quirk::Brood) {
             for k in 0..2 {
                 let id = self.id();
