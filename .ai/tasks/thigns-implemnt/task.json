@@ -37,9 +37,37 @@
   {
    "at": 1797549863.589535,
    "text": "prompt: do this: pelase fix any warnings/erros and leave it in a funcitla state, then maybe leave some handoff docs. After that, commit/push all cha"
+  },
+  {
+   "at": 1797550931.595541,
+   "text": "prompt: look at session weekly limit, can you check and see if you have enough time to finsh eveyrhtign up?"
+  },
+  {
+   "at": 1797550953.9414861,
+   "text": "prompt: usage: <pasted_content id=\"1d04\"> Current session \u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588 \u2503 24% used Resets 7:30pm (America/Chicago) \u00b7 3h 12m of 5h Current week (all m"
+  },
+  {
+   "at": 1797550998.1289458,
+   "text": "prompt: ok idea: make a small change, then stop, then repeat Do that, in then if I ntoiced it gets to 99.8% then i'll stop you. ok go"
+  },
+  {
+   "at": 1797551051.746176,
+   "text": "prompt: arlight I think your fine... go ahead and try to do what you can and finsh these up quickly(dont do a full tests suit unless it doesnt run):"
+  },
+  {
+   "at": 1797551070.587051,
+   "text": "prompt: ignore this'the combat and dash feel need playtesting.' do the rest"
+  },
+  {
+   "at": 1797551258.95797,
+   "text": "prompt: weekly limit is still at 99%, try and do some tests and play teh game by hand. dont do it for too long"
+  },
+  {
+   "at": 1797552014.306078,
+   "text": "prompt: The door SFX kidna sucks and feels a bit loud, I also think you need to rebalnce it: the first very level has waaay too many enemies. as you"
   }
  ],
  "touched": [],
  "start_head": "53829528cceb84d4e4958d231b38f3ee40b6753e",
- "updated": 1797549863.589578
+ "updated": 1797552014.306171
 }
