@@ -2,7 +2,7 @@
 
 <!-- Rendered from task.json. Change it with `dotfiles ai task`, not by editing this file. -->
 
-Status: active · started 2026-12-17 16:59 · updated 2026-12-17 18:00
+Status: active · started 2026-12-17 16:59 · updated 2026-12-17 18:49
 
 ## Goal
 
@@ -33,3 +33,7 @@ Thigns to implemnt:
 - 2026-12-17 17:44 prompt: ignore this'the combat and dash feel need playtesting.' do the rest
 - 2026-12-17 17:47 prompt: weekly limit is still at 99%, try and do some tests and play teh game by hand. dont do it for too long
 - 2026-12-17 18:00 prompt: The door SFX kidna sucks and feels a bit loud, I also think you need to rebalnce it: the first very level has waaay too many enemies. as you
+- 2026-12-17 18:03 prompt: PERFECT! tweak to make: i ntoiced that the camera doesnt center on the player the entire time, make it center on the player the entire time,
+- 2026-12-17 18:20 prompt: PERFECT! now fix the soundtrack/music: the cosntant noise of the distored thing and the music is good, but it's very rpeitive. the main reas
+- 2026-12-17 18:34 prompt: to tweak: it kinda is strange that the sound/the music just drops all of the suden in volume out of nowehre. could you tweak it quite a bit,
+- 2026-12-17 18:48 prompt: PERFECT! now fixup: I ntoiced that while I move, the player is cosntanly snapping, and it feels a little unatuaral, epsicaly if im moving fa
